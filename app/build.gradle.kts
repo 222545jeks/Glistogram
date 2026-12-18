@@ -32,6 +32,8 @@ configurations.configureEach {
         "androidx.core:core-ktx:1.15.0",
         "androidx.lifecycle:lifecycle-runtime:2.8.7",
         "androidx.lifecycle:lifecycle-runtime-ktx:2.8.7",
+        "androidx.lifecycle:lifecycle-runtime-compose:2.8.7",
+        "androidx.lifecycle:lifecycle-runtime-compose-android:2.8.7",
         "com.squareup.okhttp3:okhttp:4.12.0"
     )
 }
@@ -45,7 +47,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    implementation("io.appwrite:sdk-for-android:31.0.1")
+    implementation("io.appwrite:sdk-for-android:25.2.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
 }
