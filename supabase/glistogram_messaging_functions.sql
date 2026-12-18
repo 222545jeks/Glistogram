@@ -166,3 +166,59 @@ end;
 $$;
 revoke all on function public.glistogram_forward_message(uuid,uuid) from public;
 grant execute on function public.glistogram_forward_message(uuid,uuid) to authenticated;
+
+
+-- Owner-controlled administrator roles and safe participant removal.
+create or replace function public.glistogram_set_participant_role(
+  target_conversation uuid, target_user uuid, new_role text
+)
+returns void language plpgsql security definer set search_path = public
+as $$
+declare actor_role text; target_role text; target_kind text;
+begin
+  if auth.uid() is null then raise exception 'Authentication required'; end if;
+  if new_role not in ('admin','member') then raise exception 'Role must be admin or member'; end if;
+  select actor.role, target.role, c.kind into actor_role,target_role,target_kind
+  from public.glistogram_conversations c
+  join public.glistogram_participants actor on actor.conversation_id=c.id and actor.user_id=auth.uid()
+  join public.glistogram_participants target on target.conversation_id=c.id and target.user_id=target_user
+  where c.id=target_conversation;
+  if coalesce(target_kind,'') not in ('group','channel') or coalesce(actor_role,'') <> 'owner' then
+    raise exception 'Only the owner can manage administrator roles';
+  end if;
+  if target_role='owner' then raise exception 'Owner role cannot be changed'; end if;
+  update public.glistogram_participants set role=new_role
+  where conversation_id=target_conversation and user_id=target_user;
+  if not found then raise exception 'Participant not found'; end if;
+end;
+$$;
+
+create or replace function public.glistogram_remove_participant(target_conversation uuid, target_user uuid)
+returns void language plpgsql security definer set search_path = public
+as $$
+declare actor_role text; target_role text; target_kind text;
+begin
+  if auth.uid() is null then raise exception 'Authentication required'; end if;
+  select actor.role, target.role, c.kind into actor_role,target_role,target_kind
+  from public.glistogram_conversations c
+  join public.glistogram_participants actor on actor.conversation_id=c.id and actor.user_id=auth.uid()
+  join public.glistogram_participants target on target.conversation_id=c.id and target.user_id=target_user
+  where c.id=target_conversation;
+  if coalesce(target_kind,'') not in ('group','channel') then raise exception 'Invalid conversation'; end if;
+  if target_user=auth.uid() then
+    if target_role='owner' then raise exception 'Owner must transfer ownership before leaving'; end if;
+  elsif actor_role='owner' then
+    if target_role='owner' then raise exception 'Cannot remove owner'; end if;
+  elsif actor_role='admin' then
+    if target_role in ('owner','admin') then raise exception 'Admins cannot remove owners or other admins'; end if;
+  else
+    raise exception 'Not allowed to remove this participant';
+  end if;
+  delete from public.glistogram_participants where conversation_id=target_conversation and user_id=target_user;
+  if not found then raise exception 'Participant not found'; end if;
+end;
+$$;
+revoke all on function public.glistogram_set_participant_role(uuid,uuid,text) from public, anon;
+revoke all on function public.glistogram_remove_participant(uuid,uuid) from public, anon;
+grant execute on function public.glistogram_set_participant_role(uuid,uuid,text) to authenticated;
+grant execute on function public.glistogram_remove_participant(uuid,uuid) to authenticated;
