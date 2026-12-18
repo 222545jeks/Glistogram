@@ -533,6 +533,21 @@ fun GlistogramApp(context: Context) {
                 session = active,
                 conversations = conversations,
                 profiles = profiles,
+                ownProfile = ownProfile,
+                onSaveProfile = { name, username, bio ->
+                    scope.launch {
+                        busy = true
+                        try {
+                            Backend.updateMyProfile(active, name, username, bio)
+                            val updatedSession = active.copy(displayName = name.trim())
+                            Backend.save(context, updatedSession)
+                            session = updatedSession
+                            ownProfile = PublicProfile(active.userId, username.trim().ifBlank { null }, name.trim(), bio.trim())
+                            error = "Профиль сохранён"
+                        } catch (e: Exception) { error = e.message ?: "Не удалось сохранить профиль" }
+                        busy = false
+                    }
+                },
                 tab = homeTab,
                 onTab = { homeTab = it; if (it != "Контакты") search = "" },
                 search = search,
@@ -590,6 +605,8 @@ private fun HomeScreen(
     session: UserSession,
     conversations: List<MessengerConversation>,
     profiles: List<PublicProfile>,
+    ownProfile: PublicProfile?,
+    onSaveProfile: (String, String, String) -> Unit,
     tab: String,
     onTab: (String) -> Unit,
     search: String,
