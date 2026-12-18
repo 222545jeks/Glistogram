@@ -2,6 +2,9 @@ package com.glistogram.app
 
 import android.content.Context
 import android.os.Bundle
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -34,6 +37,11 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import java.net.URL
 import java.net.URLEncoder
 
@@ -167,18 +175,68 @@ private object Backend {
         request("/rest/v1/glistogram_chat_messages", "POST", session.accessToken, body, "return=minimal")
     }
 
-    fun save(context: Context, session: UserSession) {
-        context.getSharedPreferences("glistogram_session", Context.MODE_PRIVATE).edit()
-            .putString("access", session.accessToken).putString("refresh", session.refreshToken)
-            .putString("id", session.userId).putString("email", session.email).putString("name", session.displayName).apply()
+    private const val KEY_ALIAS = "glistogram_session_key"
+
+    private fun sessionKey(): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(
+            KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setRandomizedEncryptionRequired(true)
+                .build()
+        )
+        return generator.generateKey()
     }
+
+    private fun encryptSession(plainText: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, sessionKey())
+        val encrypted = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(cipher.iv + encrypted, Base64.NO_WRAP)
+    }
+
+    private fun decryptSession(encoded: String): String {
+        val payload = Base64.decode(encoded, Base64.NO_WRAP)
+        require(payload.size > 12) { "Invalid encrypted session" }
+        val iv = payload.copyOfRange(0, 12)
+        val ciphertext = payload.copyOfRange(12, payload.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, sessionKey(), GCMParameterSpec(128, iv))
+        return String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+    }
+
+    fun save(context: Context, session: UserSession) {
+        val data = JSONObject()
+            .put("access", session.accessToken)
+            .put("refresh", session.refreshToken)
+            .put("id", session.userId)
+            .put("email", session.email)
+            .put("name", session.displayName)
+        context.getSharedPreferences("glistogram_session", Context.MODE_PRIVATE).edit()
+            .putString("encrypted_session", encryptSession(data.toString())).apply()
+    }
+
     fun restore(context: Context): UserSession? {
         val p = context.getSharedPreferences("glistogram_session", Context.MODE_PRIVATE)
-        val access = p.getString("access", null) ?: return null
-        val id = p.getString("id", null) ?: return null
-        return UserSession(access, p.getString("refresh", "") ?: "", id, p.getString("email", "") ?: "", p.getString("name", "Пользователь") ?: "Пользователь")
+        val encrypted = p.getString("encrypted_session", null) ?: return null
+        return try {
+            val data = JSONObject(decryptSession(encrypted))
+            UserSession(
+                data.getString("access"), data.optString("refresh"), data.getString("id"),
+                data.optString("email"), data.optString("name", "Пользователь")
+            )
+        } catch (_: Exception) {
+            clear(context)
+            null
+        }
     }
-    fun clear(context: Context) { context.getSharedPreferences("glistogram_session", Context.MODE_PRIVATE).edit().clear().apply() }
+
+    fun clear(context: Context) {
+        context.getSharedPreferences("glistogram_session", Context.MODE_PRIVATE).edit().clear().apply()
+    }
 }
 
 @Composable
