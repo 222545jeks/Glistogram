@@ -34,7 +34,6 @@ configurations.configureEach {
         "androidx.lifecycle:lifecycle-runtime-ktx:2.8.7",
         "androidx.lifecycle:lifecycle-runtime-compose:2.8.7",
         "androidx.lifecycle:lifecycle-runtime-compose-android:2.8.7",
-        "com.squareup.okhttp3:okhttp:4.12.0"
     )
 }
 
