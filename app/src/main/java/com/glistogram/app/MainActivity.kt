@@ -53,7 +53,7 @@ private val Ink = Color(0xFF17212B)
 private val Muted = Color(0xFF81909D)
 
 data class UserSession(val accessToken: String, val refreshToken: String, val userId: String, val email: String, val displayName: String)
-data class ChatMessage(val id: String, val authorId: String, val authorName: String, val content: String, val createdAt: String)
+data class ChatMessage(val id: String, val authorId: String, val authorName: String, val content: String, val createdAt: String, val replyTo: String? = null, val editedAt: String? = null)
 data class MessengerConversation(val id: String, val kind: String, val title: String, val description: String)
 data class PublicProfile(val userId: String, val username: String?, val displayName: String, val bio: String)
 
@@ -159,20 +159,31 @@ private object Backend {
     }
 
     suspend fun loadConversationMessages(session: UserSession, conversationId: String): List<ChatMessage> = withContext(Dispatchers.IO) {
-        val raw = request("/rest/v1/glistogram_chat_messages?select=id,sender_id,body,created_at&conversation_id=eq.$conversationId&deleted_at=is.null&order=created_at.asc&limit=100", token = session.accessToken)
+        val raw = request("/rest/v1/glistogram_chat_messages?select=id,sender_id,body,created_at,reply_to,edited_at&conversation_id=eq.$conversationId&deleted_at=is.null&order=created_at.asc&limit=100", token = session.accessToken)
         val array = JSONArray(raw)
         (0 until array.length()).map { i ->
             val item = array.getJSONObject(i)
             val authorId = item.getString("sender_id")
             ChatMessage(item.getString("id"), authorId,
                 if (authorId == session.userId) session.displayName else "Пользователь",
-                item.getString("body"), item.optString("created_at"))
+                item.getString("body"), item.optString("created_at"), item.optString("reply_to").takeIf { it.isNotBlank() && it != "null" }, item.optString("edited_at").takeIf { it.isNotBlank() && it != "null" }))
         }
     }
 
-    suspend fun sendConversationMessage(session: UserSession, conversationId: String, content: String) = withContext(Dispatchers.IO) {
+    suspend fun sendConversationMessage(session: UserSession, conversationId: String, content: String, replyTo: String? = null) = withContext(Dispatchers.IO) {
         val body = JSONObject().put("conversation_id", conversationId).put("sender_id", session.userId).put("body", content.take(4000))
+        if (replyTo != null) body.put("reply_to", replyTo)
         request("/rest/v1/glistogram_chat_messages", "POST", session.accessToken, body, "return=minimal")
+    }
+
+    suspend fun editConversationMessage(session: UserSession, messageId: String, content: String) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("body", content.take(4000)).put("edited_at", java.time.Instant.now().toString())
+        request("/rest/v1/glistogram_chat_messages?id=eq.$messageId&sender_id=eq.${session.userId}", "PATCH", session.accessToken, body, "return=minimal")
+    }
+
+    suspend fun deleteConversationMessage(session: UserSession, messageId: String) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("deleted_at", java.time.Instant.now().toString())
+        request("/rest/v1/glistogram_chat_messages?id=eq.$messageId&sender_id=eq.${session.userId}", "PATCH", session.accessToken, body, "return=minimal")
     }
 
     private const val KEY_ALIAS = "glistogram_session_key"
