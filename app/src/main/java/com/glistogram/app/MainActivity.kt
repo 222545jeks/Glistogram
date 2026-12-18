@@ -327,7 +327,8 @@ private object Backend {
             .put("refresh", session.refreshToken)
             .put("id", session.userId)
             .put("email", session.email)
-            .put("name", session.displayName)\n            .put("expires_at", session.expiresAt)
+            .put("name", session.displayName)
+            .put("expires_at", session.expiresAt)
         context.getSharedPreferences("glistogram_session", Context.MODE_PRIVATE).edit().clear()
             .putString("encrypted_session", encryptSession(data.toString())).apply()
     }
@@ -491,7 +492,8 @@ fun GlistogramApp(context: Context) {
                     }
                 },
                 onBack = { selectedConversation = null; message = ""; replyTarget = null; editTarget = null; error = "" },
-                busy = busy, conversationTitle = conversation.title, conversationId = conversation.id, conversationKind = conversation.kind, replyTarget = replyTarget, isEditing = editTarget != null,\n                onAttach = { attachmentPicker.launch("*/*") }, onDownload = { Backend.downloadAttachment(context, active, it) },
+                busy = busy, conversationTitle = conversation.title, conversationId = conversation.id, conversationKind = conversation.kind, replyTarget = replyTarget, isEditing = editTarget != null,
+                onAttach = { attachmentPicker.launch("*/*") }, onDownload = { Backend.downloadAttachment(context, active, it) },
                 onReply = { replyTarget = it; editTarget = null },
                 onEdit = { editTarget = it; replyTarget = null; message = it.content },
                 onCancelCompose = { replyTarget = null; editTarget = null; message = "" },
@@ -844,7 +846,8 @@ private fun ChatScreen(
                     }
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onAttach, enabled = !busy) { Text("＋", color = Blue, fontSize = 25.sp) }\n                    Box(Modifier.weight(1f).clip(RoundedCornerShape(23.dp)).background(Bg).padding(horizontal = 15.dp, vertical = 13.dp)) {
+                    IconButton(onClick = onAttach, enabled = !busy) { Text("＋", color = Blue, fontSize = 25.sp) }
+                    Box(Modifier.weight(1f).clip(RoundedCornerShape(23.dp)).background(Bg).padding(horizontal = 15.dp, vertical = 13.dp)) {
                         BasicTextField(value, onValue, modifier = Modifier.fillMaxWidth(), decorationBox = { inner ->
                             if (value.isEmpty()) Text(if (isEditing) "Новый текст" else "Сообщение", color = Muted)
                             inner()
@@ -877,7 +880,8 @@ private fun ChatScreen(
                             .padding(horizontal = 12.dp, vertical = 9.dp)) {
                             if (!mine) Text(item.authorName, color = Blue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             if (item.replyTo != null) Text("Ответ на сообщение", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                            if (item.attachmentPath != null) Text("↓  ${item.content}", color = Blue, fontSize = 14.sp, modifier = Modifier.clickable { onDownload(item) }.padding(vertical = 3.dp))\n                            else Text(item.content, color = Ink, fontSize = 15.sp)
+                            if (item.attachmentPath != null) Text("↓  ${item.content}", color = Blue, fontSize = 14.sp, modifier = Modifier.clickable { onDownload(item) }.padding(vertical = 3.dp))
+                            else Text(item.content, color = Ink, fontSize = 15.sp)
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End, modifier = Modifier.align(Alignment.End)) {
                                 if (item.editedAt != null) Text("изм. ", color = Muted, fontSize = 9.sp)
                                 Text(item.createdAt.replace("T", " ").take(16), color = Muted, fontSize = 9.sp)
