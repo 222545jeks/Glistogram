@@ -178,6 +178,11 @@ private object Backend {
         val titleKey = if (channel) "channel_title" else "group_title"
         request("/rest/v1/rpc/$function", "POST", session.accessToken,
             JSONObject().put(titleKey, title.trim()).put(if (channel) "channel_description" else "group_description", description.trim())).trim().trim('"')
+    } 
+
+    suspend fun addParticipant(session: UserSession, conversationId: String, userId: String) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("target_conversation", conversationId).put("new_user", userId)
+        request("/rest/v1/rpc/glistogram_add_participant", "POST", session.accessToken, body, "return=minimal")
     }
 
     suspend fun loadConversationMessages(session: UserSession, conversationId: String): List<ChatMessage> = withContext(Dispatchers.IO) {
@@ -395,7 +400,7 @@ fun GlistogramApp(context: Context) {
                     }
                 },
                 onBack = { selectedConversation = null; message = ""; replyTarget = null; editTarget = null; error = "" },
-                busy = busy, conversationTitle = conversation.title, replyTarget = replyTarget, isEditing = editTarget != null,
+                busy = busy, conversationTitle = conversation.title, conversationKind = conversation.kind, replyTarget = replyTarget, isEditing = editTarget != null,
                 onReply = { replyTarget = it; editTarget = null },
                 onEdit = { editTarget = it; replyTarget = null; message = it.content },
                 onCancelCompose = { replyTarget = null; editTarget = null; message = "" },
@@ -706,10 +711,16 @@ private fun AuthField(value: String, onValue: (String) -> Unit, hint: String, se
 private fun ChatScreen(
     session: UserSession, messages: List<ChatMessage>, value: String, onValue: (String) -> Unit,
     error: String, onSend: () -> Unit, onBack: () -> Unit, busy: Boolean,
-    conversationTitle: String = "Глистограм", replyTarget: ChatMessage? = null, isEditing: Boolean = false,
+    conversationTitle: String = "Глистограм", conversationKind: String = "direct", replyTarget: ChatMessage? = null, isEditing: Boolean = false,
     onReply: (ChatMessage) -> Unit = {}, onEdit: (ChatMessage) -> Unit = {},
     onCancelCompose: () -> Unit = {}, onDelete: (ChatMessage) -> Unit = {}
 ) {
+    var showInvite by remember { mutableStateOf(false) }
+    var inviteQuery by remember { mutableStateOf("") }
+    var inviteProfiles by remember { mutableStateOf<List<PublicProfile>>(emptyList()) }
+    var inviteError by remember { mutableStateOf("") }
+    var inviteBusy by remember { mutableStateOf(false) }
+    val inviteScope = rememberCoroutineScope()
     Scaffold(
         containerColor = Color(0xFFE6EBEF),
         topBar = {
@@ -721,7 +732,10 @@ private fun ChatScreen(
                 Spacer(Modifier.width(11.dp))
                 Column(Modifier.weight(1f)) {
                     Text(conversationTitle, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("в сети · Глистограм", color = Color.White.copy(alpha = .85f), fontSize = 11.sp)
+                    Text("Глистограм", color = Color.White.copy(alpha = .85f), fontSize = 11.sp)
+                }
+                if (conversationKind == "group" || conversationKind == "channel") {
+                    TextButton(onClick = { showInvite = true; inviteError = "" }) { Text("Добавить", color = Color.White) }
                 }
             }
         },
@@ -788,5 +802,51 @@ private fun ChatScreen(
                 }
             }
         }
+    }
+    if (showInvite) {
+        AlertDialog(
+            onDismissRequest = { showInvite = false },
+            title = { Text("Добавить участника") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = inviteQuery, onValueChange = { inviteQuery = it.take(64) },
+                        label = { Text("Имя или username") }, singleLine = true)
+                    Button(onClick = {
+                        inviteScope.launch {
+                            inviteBusy = true
+                            try {
+                                inviteProfiles = Backend.searchProfiles(session, inviteQuery)
+                                inviteError = if (inviteProfiles.isEmpty()) "Никого не найдено" else ""
+                            } catch (e: Exception) { inviteError = e.message ?: "Не удалось выполнить поиск" }
+                            inviteBusy = false
+                        }
+                    }, enabled = !inviteBusy && inviteQuery.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+                        Text(if (inviteBusy) "Ищем…" else "Найти")
+                    }
+                    if (inviteError.isNotBlank()) Text(inviteError, color = if (inviteError.startsWith("Добавлен")) Blue else Color(0xFFB3261E), fontSize = 12.sp)
+                    LazyColumn(Modifier.heightIn(max = 220.dp)) {
+                        items(inviteProfiles, key = { it.userId }) { profile ->
+                            TextButton(onClick = {
+                                inviteScope.launch {
+                                    inviteBusy = true
+                                    try {
+                                        Backend.addParticipant(session, messages.firstOrNull()?.let { "" } ?: "", profile.userId)
+                                        inviteError = "Добавлен: ${profile.displayName}"
+                                        inviteProfiles = inviteProfiles.filterNot { it.userId == profile.userId }
+                                    } catch (e: Exception) { inviteError = e.message ?: "Не удалось добавить участника" }
+                                    inviteBusy = false
+                                }
+                            }, enabled = !inviteBusy, modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    Text(profile.displayName, color = Ink)
+                                    Text(profile.username?.let { "@$it" } ?: profile.bio, color = Muted, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showInvite = false }) { Text("Готово") } }
+        )
     }
 }
