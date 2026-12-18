@@ -315,7 +315,7 @@ fun GlistogramApp(context: Context) {
         }
     }
 
-    LaunchedEffect(session?.userId, homeTab, search) {
+    LaunchedEffect(session?.accessToken, homeTab, search) {
         val active = session ?: return@LaunchedEffect
         if (homeTab == "Контакты") {
             delay(350)
@@ -324,7 +324,7 @@ fun GlistogramApp(context: Context) {
         }
     }
 
-    LaunchedEffect(session?.userId, selectedConversation?.id) {
+    LaunchedEffect(session?.accessToken, selectedConversation?.id) {
         val active = session ?: return@LaunchedEffect
         val conversation = selectedConversation ?: return@LaunchedEffect
         while (true) {
