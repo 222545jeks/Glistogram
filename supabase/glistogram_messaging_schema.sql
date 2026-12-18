@@ -175,6 +175,20 @@ grant select, insert, update on public.glistogram_chat_messages to authenticated
 -- Private chat creation, invitation flows, channel publishing and moderation
 -- must be performed through validated server-side functions before production.
 
+-- Link messages to public profiles so PostgREST can return sender display names.
+do $
+begin
+  if not exists (
+    select 1 from pg_constraint where conname = 'glistogram_chat_messages_sender_profile_fkey'
+      and conrelid = 'public.glistogram_chat_messages'::regclass
+  ) then
+    alter table public.glistogram_chat_messages
+      add constraint glistogram_chat_messages_sender_profile_fkey
+      foreign key (sender_id) references public.glistogram_profiles(user_id) on delete cascade;
+  end if;
+end;
+$;
+
 -- Keep conversation ordering in sync with its newest message.
 create or replace function public.glistogram_touch_conversation()
 returns trigger language plpgsql security definer set search_path = public
