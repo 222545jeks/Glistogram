@@ -4,6 +4,7 @@ import android.content.Context
 import android.Manifest
 import android.content.pm.PackageManager
 import android.media.MediaRecorder
+import android.media.MediaPlayer
 import java.io.File
 import android.app.DownloadManager
 import android.net.Uri
@@ -72,6 +73,7 @@ data class UserSession(val accessToken: String, val refreshToken: String, val us
 data class ChatMessage(val id: String, val authorId: String, val authorName: String, val content: String, val createdAt: String, val replyTo: String? = null, val editedAt: String? = null, val messageType: String = "text", val attachmentPath: String? = null, val forwardedFromName: String? = null)
 data class MessengerConversation(val id: String, val kind: String, val title: String, val description: String)
 data class PublicProfile(val userId: String, val username: String?, val displayName: String, val bio: String)
+data class ChatParticipant(val userId: String, val displayName: String, val username: String?, val role: String)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -218,6 +220,27 @@ private object Backend {
     suspend fun addParticipant(session: UserSession, conversationId: String, userId: String) = withContext(Dispatchers.IO) {
         val body = JSONObject().put("target_conversation", conversationId).put("new_user", userId)
         request("/rest/v1/rpc/glistogram_add_participant", "POST", session.accessToken, body, "return=minimal")
+    }
+
+    suspend fun loadParticipants(session: UserSession, conversationId: String): List<ChatParticipant> = withContext(Dispatchers.IO) {
+        val raw = request("/rest/v1/glistogram_participants?select=user_id,role,glistogram_profiles!glistogram_participants_user_profile_fkey(display_name,username)&conversation_id=eq.$conversationId&order=joined_at.asc", token = session.accessToken)
+        val rows = JSONArray(raw)
+        (0 until rows.length()).map { i ->
+            val row = rows.getJSONObject(i)
+            val profile = row.optJSONObject("glistogram_profiles")
+            ChatParticipant(row.getString("user_id"), profile?.optString("display_name")?.takeIf { it.isNotBlank() } ?: "Пользователь",
+                profile?.optString("username")?.takeIf { it.isNotBlank() && it != "null" }, row.optString("role", "member"))
+        }
+    }
+
+    suspend fun setParticipantRole(session: UserSession, conversationId: String, userId: String, role: String) = withContext(Dispatchers.IO) {
+        request("/rest/v1/rpc/glistogram_set_participant_role", "POST", session.accessToken,
+            JSONObject().put("target_conversation", conversationId).put("target_user", userId).put("new_role", role), "return=minimal")
+    }
+
+    suspend fun removeParticipant(session: UserSession, conversationId: String, userId: String) = withContext(Dispatchers.IO) {
+        request("/rest/v1/rpc/glistogram_remove_participant", "POST", session.accessToken,
+            JSONObject().put("target_conversation", conversationId).put("target_user", userId), "return=minimal")
     }
 
     suspend fun loadConversationMessages(session: UserSession, conversationId: String): List<ChatMessage> = withContext(Dispatchers.IO) {
