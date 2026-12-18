@@ -1,8 +1,10 @@
 name: Android APK
 
 on:
-  push:
+  pull_request:
     branches: [ main ]
+  push:
+    branches: [ main, rebuild/telegram-like-v2 ]
   workflow_dispatch:
 
 permissions:
@@ -21,6 +23,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+      - name: Run unit tests
+        run: gradle testDebugUnitTest
       - name: Build debug APK
         run: gradle assembleDebug
       - name: Upload APK
