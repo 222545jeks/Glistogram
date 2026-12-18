@@ -174,3 +174,18 @@ grant select, insert, update on public.glistogram_chat_messages to authenticated
 
 -- Private chat creation, invitation flows, channel publishing and moderation
 -- must be performed through validated server-side functions before production.
+
+-- Keep conversation ordering in sync with its newest message.
+create or replace function public.glistogram_touch_conversation()
+returns trigger language plpgsql security definer set search_path = public
+as $$
+begin
+  update public.glistogram_conversations set updated_at = now() where id = new.conversation_id;
+  return new;
+end;
+$$;
+revoke all on function public.glistogram_touch_conversation() from public, anon, authenticated;
+drop trigger if exists glistogram_message_updates_conversation on public.glistogram_chat_messages;
+create trigger glistogram_message_updates_conversation
+after insert on public.glistogram_chat_messages
+for each row execute procedure public.glistogram_touch_conversation();
