@@ -222,6 +222,11 @@ private object Backend {
         request("/rest/v1/rpc/glistogram_add_participant", "POST", session.accessToken, body, "return=minimal")
     }
 
+    suspend fun markConversationRead(session: UserSession, conversationId: String) = withContext(Dispatchers.IO) {
+        request("/rest/v1/rpc/glistogram_mark_conversation_read", "POST", session.accessToken,
+            JSONObject().put("target_conversation", conversationId), "return=minimal")
+    }
+
     suspend fun loadParticipants(session: UserSession, conversationId: String): List<ChatParticipant> = withContext(Dispatchers.IO) {
         val raw = request("/rest/v1/glistogram_participants?select=user_id,role,glistogram_profiles!glistogram_participants_user_profile_fkey(display_name,username)&conversation_id=eq.$conversationId&order=joined_at.asc", token = session.accessToken)
         val rows = JSONArray(raw)
@@ -510,6 +515,7 @@ fun GlistogramApp(context: Context) {
         val conversation = selectedConversation ?: return@LaunchedEffect
         while (true) {
             try {
+                Backend.markConversationRead(active, conversation.id)
                 chatMessages = Backend.loadConversationMessages(active, conversation.id)
                 error = ""
             } catch (e: Exception) {
