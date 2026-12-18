@@ -288,6 +288,13 @@ private object Backend {
         (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
     }
 
+    suspend fun forwardTextMessage(session: UserSession, targetConversationId: String, original: ChatMessage) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("conversation_id", targetConversationId).put("sender_id", session.userId)
+            .put("body", "Переслано от ${original.authorName}: ${original.content}")
+            .put("message_type", "text")
+        request("/rest/v1/glistogram_chat_messages", "POST", session.accessToken, body, "return=minimal")
+    }
+
     suspend fun sendConversationMessage(session: UserSession, conversationId: String, content: String, replyTo: String? = null) = withContext(Dispatchers.IO) {
         val body = JSONObject().put("conversation_id", conversationId).put("sender_id", session.userId).put("body", content.take(4000))
         if (replyTo != null) body.put("reply_to", replyTo)
@@ -521,7 +528,7 @@ fun GlistogramApp(context: Context) {
                 },
                 onBack = { selectedConversation = null; message = ""; replyTarget = null; editTarget = null; error = "" },
                 busy = busy, conversationTitle = conversation.title, conversationId = conversation.id, conversationKind = conversation.kind, replyTarget = replyTarget, isEditing = editTarget != null,
-                onAttach = { attachmentPicker.launch("*/*") }, onDownload = { Backend.downloadAttachment(context, active, it) },
+                availableConversations = conversations.filterNot { it.id == conversation.id },\n                onForward = { original, target ->\n                    scope.launch {\n                        busy = true\n                        try { Backend.forwardTextMessage(active, target.id, original); chatMessages = Backend.loadConversationMessages(active, conversation.id); error = "Сообщение переслано" }\n                        catch (e: Exception) { error = e.message ?: "Не удалось переслать сообщение" }\n                        busy = false\n                    }\n                },\n                onAttach = { attachmentPicker.launch("*/*") }, onDownload = { Backend.downloadAttachment(context, active, it) },
                 onReply = { replyTarget = it; editTarget = null },
                 onEdit = { editTarget = it; replyTarget = null; message = it.content },
                 onCancelCompose = { replyTarget = null; editTarget = null; message = "" },
@@ -864,9 +871,9 @@ private fun ChatScreen(
     error: String, onSend: () -> Unit, onBack: () -> Unit, busy: Boolean,
     conversationTitle: String = "Глистограм", conversationId: String = "", conversationKind: String = "direct", replyTarget: ChatMessage? = null, isEditing: Boolean = false,
     onReply: (ChatMessage) -> Unit = {}, onEdit: (ChatMessage) -> Unit = {},
-    onCancelCompose: () -> Unit = {}, onDelete: (ChatMessage) -> Unit = {}, onAttach: () -> Unit = {}, onDownload: (ChatMessage) -> Unit = {}
+    onCancelCompose: () -> Unit = {}, onDelete: (ChatMessage) -> Unit = {}, onAttach: () -> Unit = {}, onDownload: (ChatMessage) -> Unit = {},\n    availableConversations: List<MessengerConversation> = emptyList(), onForward: (ChatMessage, MessengerConversation) -> Unit = { _, _ -> }
 ) {
-    var showInvite by remember { mutableStateOf(false) }
+    var showInvite by remember { mutableStateOf(false) }\n    var forwardMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var inviteQuery by remember { mutableStateOf("") }
     var inviteProfiles by remember { mutableStateOf<List<PublicProfile>>(emptyList()) }
     var inviteError by remember { mutableStateOf("") }
@@ -945,6 +952,7 @@ private fun ChatScreen(
                             }
                             DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                                 DropdownMenuItem(text = { Text("Ответить") }, onClick = { menuExpanded = false; onReply(item) })
+                                if (item.messageType == "text") DropdownMenuItem(text = { Text("Переслать") }, onClick = { menuExpanded = false; forwardMessage = item })
                                 if (mine) {
                                     DropdownMenuItem(text = { Text("Изменить") }, onClick = { menuExpanded = false; onEdit(item) })
                                     DropdownMenuItem(text = { Text("Удалить") }, onClick = { menuExpanded = false; onDelete(item) })
@@ -955,6 +963,31 @@ private fun ChatScreen(
                 }
             }
         }
+    }
+    if (forwardMessage != null) {
+        AlertDialog(
+            onDismissRequest = { forwardMessage = null },
+            title = { Text("Переслать сообщение") },
+            text = {
+                Column {
+                    Text(forwardMessage?.content.orEmpty(), color = Muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(8.dp))
+                    if (availableConversations.isEmpty()) Text("Нет других диалогов", color = Muted)
+                    else LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                        items(availableConversations, key = { it.id }) { target ->
+                            TextButton(onClick = {
+                                val original = forwardMessage ?: return@TextButton
+                                onForward(original, target)
+                                forwardMessage = null
+                            }, modifier = Modifier.fillMaxWidth()) {
+                                Text(target.title, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Start, color = Ink)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { forwardMessage = null }) { Text("Закрыть") } }
+        )
     }
     if (showInvite) {
         AlertDialog(
