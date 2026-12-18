@@ -78,6 +78,7 @@ data class ChatParticipant(val userId: String, val displayName: String, val user
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppwriteBackend.initialize(applicationContext)
         setContent { GlistogramApp(this) }
     }
 }
