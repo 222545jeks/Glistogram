@@ -1,12 +1,17 @@
 package com.glistogram.app
 
 import android.content.Context
+import android.app.DownloadManager
+import android.net.Uri
+import android.os.Environment
 import android.os.Bundle
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -59,7 +64,7 @@ private val Ink = Color(0xFF17212B)
 private val Muted = Color(0xFF81909D)
 
 data class UserSession(val accessToken: String, val refreshToken: String, val userId: String, val email: String, val displayName: String, val expiresAt: Long = 0L)
-data class ChatMessage(val id: String, val authorId: String, val authorName: String, val content: String, val createdAt: String, val replyTo: String? = null, val editedAt: String? = null)
+data class ChatMessage(val id: String, val authorId: String, val authorName: String, val content: String, val createdAt: String, val replyTo: String? = null, val editedAt: String? = null, val messageType: String = "text", val attachmentPath: String? = null)
 data class MessengerConversation(val id: String, val kind: String, val title: String, val description: String)
 data class PublicProfile(val userId: String, val username: String?, val displayName: String, val bio: String)
 
@@ -194,15 +199,76 @@ private object Backend {
     }
 
     suspend fun loadConversationMessages(session: UserSession, conversationId: String): List<ChatMessage> = withContext(Dispatchers.IO) {
-        val raw = request("/rest/v1/glistogram_chat_messages?select=id,sender_id,body,created_at,reply_to,edited_at,glistogram_profiles!glistogram_chat_messages_sender_profile_fkey(display_name)&conversation_id=eq.$conversationId&deleted_at=is.null&order=created_at.asc&limit=100", token = session.accessToken)
+        val raw = request("/rest/v1/glistogram_chat_messages?select=id,sender_id,body,created_at,reply_to,edited_at,message_type,attachment_path,glistogram_profiles!glistogram_chat_messages_sender_profile_fkey(display_name)&conversation_id=eq.$conversationId&deleted_at=is.null&order=created_at.asc&limit=100", token = session.accessToken)
         val array = JSONArray(raw)
         (0 until array.length()).map { i ->
             val item = array.getJSONObject(i)
             val authorId = item.getString("sender_id")
             ChatMessage(item.getString("id"), authorId,
                 item.optJSONObject("glistogram_profiles")?.optString("display_name")?.takeIf { it.isNotBlank() } ?: if (authorId == session.userId) session.displayName else "Пользователь",
-                item.getString("body"), item.optString("created_at"), item.optString("reply_to").takeIf { it.isNotBlank() && it != "null" }, item.optString("edited_at").takeIf { it.isNotBlank() && it != "null" })
+                item.getString("body"), item.optString("created_at"), item.optString("reply_to").takeIf { it.isNotBlank() && it != "null" }, item.optString("edited_at").takeIf { it.isNotBlank() && it != "null" }, item.optString("message_type", "text"), item.optString("attachment_path").takeIf { it.isNotBlank() && it != "null" })
         }
+    }
+
+    suspend fun uploadAttachment(context: Context, session: UserSession, conversationId: String, uri: Uri): Pair<String, String> = withContext(Dispatchers.IO) {
+        val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+        val extension = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "bin"
+        val displayName = "файл_${System.currentTimeMillis()}.$extension"
+        val path = "$conversationId/${session.userId}/${java.util.UUID.randomUUID()}.$extension"
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: throw IllegalStateException("Не удалось прочитать файл")
+        if (bytes.size > 15 * 1024 * 1024) throw IllegalStateException("Максимальный размер файла — 15 МБ")
+        val encodedPath = path.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8") }
+        val conn = (URL("$SUPABASE_URL/storage/v1/object/glistogram-media/$encodedPath").openConnection() as HttpURLConnection)
+        try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 20000
+            conn.readTimeout = 60000
+            conn.setRequestProperty("apikey", SUPABASE_KEY)
+            conn.setRequestProperty("Authorization", "Bearer ${session.accessToken}")
+            conn.setRequestProperty("Content-Type", mime)
+            conn.setRequestProperty("x-upsert", "false")
+            conn.doOutput = true
+            conn.outputStream.use { it.write(bytes) }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val detail = (if (code >= 400) conn.errorStream else conn.inputStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                throw IllegalStateException(if (detail.isBlank()) "Не удалось загрузить файл ($code)" else detail)
+            }
+        } finally { conn.disconnect() }
+        path to displayName
+    }
+
+    suspend fun sendAttachmentMessage(session: UserSession, conversationId: String, path: String, fileName: String, mime: String) = withContext(Dispatchers.IO) {
+        val type = when {
+            mime.startsWith("image/") -> "photo"
+            mime.startsWith("video/") -> "video"
+            mime.startsWith("audio/") -> "voice"
+            else -> "file"
+        }
+        val body = JSONObject().put("conversation_id", conversationId).put("sender_id", session.userId)
+            .put("body", fileName).put("message_type", type).put("attachment_path", path)
+        request("/rest/v1/glistogram_chat_messages", "POST", session.accessToken, body, "return=minimal")
+    }
+
+    fun downloadAttachment(context: Context, session: UserSession, message: ChatMessage) {
+        val path = message.attachmentPath ?: return
+        val encodedPath = path.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8") }
+        val mime = when (message.messageType) {
+            "photo" -> "image/*"
+            "video" -> "video/*"
+            "voice" -> "audio/*"
+            else -> "*/*"
+        }
+        val request = DownloadManager.Request(Uri.parse("$SUPABASE_URL/storage/v1/object/authenticated/glistogram-media/$encodedPath"))
+            .setTitle(message.content)
+            .setDescription("Загрузка из Глистограма")
+            .setMimeType(mime)
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, message.content)
+            .addRequestHeader("apikey", SUPABASE_KEY)
+            .addRequestHeader("Authorization", "Bearer ${session.accessToken}")
+        (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
     }
 
     suspend fun sendConversationMessage(session: UserSession, conversationId: String, content: String, replyTo: String? = null) = withContext(Dispatchers.IO) {
@@ -311,6 +377,23 @@ fun GlistogramApp(context: Context) {
     var replyTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var editTarget by remember { mutableStateOf<ChatMessage?>(null) }
     val scope = rememberCoroutineScope()
+    val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val active = session
+        val conversation = selectedConversation
+        if (uri != null && active != null && conversation != null) {
+            scope.launch {
+                busy = true
+                error = ""
+                try {
+                    val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+                    val (path, fileName) = Backend.uploadAttachment(context, active, conversation.id, uri)
+                    Backend.sendAttachmentMessage(active, conversation.id, path, fileName, mime)
+                    chatMessages = Backend.loadConversationMessages(active, conversation.id)
+                } catch (e: Exception) { error = e.message ?: "Не удалось отправить файл" }
+                busy = false
+            }
+        }
+    }
 
     LaunchedEffect(session?.userId) {
         var active = session ?: return@LaunchedEffect
@@ -408,7 +491,7 @@ fun GlistogramApp(context: Context) {
                     }
                 },
                 onBack = { selectedConversation = null; message = ""; replyTarget = null; editTarget = null; error = "" },
-                busy = busy, conversationTitle = conversation.title, conversationId = conversation.id, conversationKind = conversation.kind, replyTarget = replyTarget, isEditing = editTarget != null,
+                busy = busy, conversationTitle = conversation.title, conversationId = conversation.id, conversationKind = conversation.kind, replyTarget = replyTarget, isEditing = editTarget != null,\n                onAttach = { attachmentPicker.launch("*/*") }, onDownload = { Backend.downloadAttachment(context, active, it) },
                 onReply = { replyTarget = it; editTarget = null },
                 onEdit = { editTarget = it; replyTarget = null; message = it.content },
                 onCancelCompose = { replyTarget = null; editTarget = null; message = "" },
@@ -722,7 +805,7 @@ private fun ChatScreen(
     error: String, onSend: () -> Unit, onBack: () -> Unit, busy: Boolean,
     conversationTitle: String = "Глистограм", conversationId: String = "", conversationKind: String = "direct", replyTarget: ChatMessage? = null, isEditing: Boolean = false,
     onReply: (ChatMessage) -> Unit = {}, onEdit: (ChatMessage) -> Unit = {},
-    onCancelCompose: () -> Unit = {}, onDelete: (ChatMessage) -> Unit = {}
+    onCancelCompose: () -> Unit = {}, onDelete: (ChatMessage) -> Unit = {}, onAttach: () -> Unit = {}, onDownload: (ChatMessage) -> Unit = {}
 ) {
     var showInvite by remember { mutableStateOf(false) }
     var inviteQuery by remember { mutableStateOf("") }
@@ -761,7 +844,7 @@ private fun ChatScreen(
                     }
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f).clip(RoundedCornerShape(23.dp)).background(Bg).padding(horizontal = 15.dp, vertical = 13.dp)) {
+                    IconButton(onClick = onAttach, enabled = !busy) { Text("＋", color = Blue, fontSize = 25.sp) }\n                    Box(Modifier.weight(1f).clip(RoundedCornerShape(23.dp)).background(Bg).padding(horizontal = 15.dp, vertical = 13.dp)) {
                         BasicTextField(value, onValue, modifier = Modifier.fillMaxWidth(), decorationBox = { inner ->
                             if (value.isEmpty()) Text(if (isEditing) "Новый текст" else "Сообщение", color = Muted)
                             inner()
@@ -794,7 +877,7 @@ private fun ChatScreen(
                             .padding(horizontal = 12.dp, vertical = 9.dp)) {
                             if (!mine) Text(item.authorName, color = Blue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             if (item.replyTo != null) Text("Ответ на сообщение", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                            Text(item.content, color = Ink, fontSize = 15.sp)
+                            if (item.attachmentPath != null) Text("↓  ${item.content}", color = Blue, fontSize = 14.sp, modifier = Modifier.clickable { onDownload(item) }.padding(vertical = 3.dp))\n                            else Text(item.content, color = Ink, fontSize = 15.sp)
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End, modifier = Modifier.align(Alignment.End)) {
                                 if (item.editedAt != null) Text("изм. ", color = Muted, fontSize = 9.sp)
                                 Text(item.createdAt.replace("T", " ").take(16), color = Muted, fontSize = 9.sp)
