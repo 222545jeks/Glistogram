@@ -134,7 +134,7 @@ private object Backend {
     }
 
     suspend fun loadConversations(session: UserSession): List<MessengerConversation> = withContext(Dispatchers.IO) {
-        val raw = request("/rest/v1/glistogram_participants?select=conversation_id,glistogram_conversations!inner(id,kind,title,description,updated_at)&user_id=eq.${session.userId}&order=joined_at.desc", token = session.accessToken)
+        val raw = request("/rest/v1/glistogram_participants?select=conversation_id,glistogram_conversations!inner(id,kind,title,description,updated_at)&user_id=eq.${session.userId}&order=glistogram_conversations(updated_at).desc", token = session.accessToken)
         val array = JSONArray(raw)
         (0 until array.length()).mapNotNull { i ->
             val relation = array.getJSONObject(i).optJSONObject("glistogram_conversations") ?: return@mapNotNull null
