@@ -513,9 +513,14 @@ fun GlistogramApp(context: Context) {
     LaunchedEffect(session?.accessToken, selectedConversation?.id) {
         val active = session ?: return@LaunchedEffect
         val conversation = selectedConversation ?: return@LaunchedEffect
+        runCatching { Backend.markConversationRead(active, conversation.id) }
+    }
+
+    LaunchedEffect(session?.accessToken, selectedConversation?.id) {
+        val active = session ?: return@LaunchedEffect
+        val conversation = selectedConversation ?: return@LaunchedEffect
         while (true) {
             try {
-                Backend.markConversationRead(active, conversation.id)
                 chatMessages = Backend.loadConversationMessages(active, conversation.id)
                 error = ""
             } catch (e: Exception) {
