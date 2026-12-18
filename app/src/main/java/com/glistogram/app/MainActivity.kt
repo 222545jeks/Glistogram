@@ -817,12 +817,7 @@ private fun HomeScreen(
                     val filtered = conversations.filter { conversation ->
                         val matchesSearch = conversation.title.contains(search, ignoreCase = true) ||
                             conversation.description.contains(search, ignoreCase = true)
-                        val matchesFilter = when (chatFilter) {
-                            "Личные" -> conversation.kind == "direct"
-                            "Группы" -> conversation.kind == "group"
-                            "Каналы" -> conversation.kind == "channel"
-                            else -> true
-                        }
+                        val matchesFilter = matchesConversationFilter(conversation.kind, chatFilter)
                         matchesSearch && matchesFilter
                     }
                     if (filtered.isEmpty()) {
