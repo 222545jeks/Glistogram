@@ -289,11 +289,9 @@ private object Backend {
         (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
     }
 
-    suspend fun forwardTextMessage(session: UserSession, targetConversationId: String, original: ChatMessage) = withContext(Dispatchers.IO) {
-        val body = JSONObject().put("conversation_id", targetConversationId).put("sender_id", session.userId)
-            .put("body", "Переслано от ${original.authorName}: ${original.content}")
-            .put("message_type", "text")
-        request("/rest/v1/glistogram_chat_messages", "POST", session.accessToken, body, "return=minimal")
+    suspend fun forwardTextMessage(session: UserSession, sourceMessageId: String, targetConversationId: String) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("source_message", sourceMessageId).put("target_conversation", targetConversationId)
+        request("/rest/v1/rpc/glistogram_forward_message", "POST", session.accessToken, body, "return=minimal")
     }
 
     suspend fun sendConversationMessage(session: UserSession, conversationId: String, content: String, replyTo: String? = null) = withContext(Dispatchers.IO) {
@@ -530,14 +528,6 @@ fun GlistogramApp(context: Context) {
                 onBack = { selectedConversation = null; message = ""; replyTarget = null; editTarget = null; error = "" },
                 busy = busy, conversationTitle = conversation.title, conversationId = conversation.id, conversationKind = conversation.kind, replyTarget = replyTarget, isEditing = editTarget != null,
                 availableConversations = conversations.filterNot { it.id == conversation.id },
-                onForward = { original, target ->
-                    scope.launch {
-                        busy = true
-                        try { Backend.forwardTextMessage(active, target.id, original); chatMessages = Backend.loadConversationMessages(active, conversation.id); error = "Сообщение переслано" }
-                        catch (e: Exception) { error = e.message ?: "Не удалось переслать сообщение" }
-                        busy = false
-                    }
-                },
                 onAttach = { attachmentPicker.launch("*/*") }, onDownload = { Backend.downloadAttachment(context, active, it) },
                 onForward = { item, target ->
                     scope.launch {
@@ -967,6 +957,7 @@ private fun ChatScreen(
                             .combinedClickable(onClick = {}, onLongClick = { menuExpanded = true })
                             .padding(horizontal = 12.dp, vertical = 9.dp)) {
                             if (!mine) Text(item.authorName, color = Blue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            if (item.forwardedFromName != null) Text("Переслано от ${item.forwardedFromName}", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             if (item.forwardedFromName != null) Text("Переслано от ${item.forwardedFromName}", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             if (item.replyTo != null) Text("Ответ на сообщение", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             if (item.attachmentPath != null) Text("↓  ${item.content}", color = Blue, fontSize = 14.sp, modifier = Modifier.clickable { onDownload(item) }.padding(vertical = 3.dp))
