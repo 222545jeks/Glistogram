@@ -68,7 +68,7 @@ begin
   on conflict (user_id) do nothing;
   return new;
 end;
-$;
+$$;
 revoke all on function public.glistogram_handle_new_user() from public, anon, authenticated;
 
 drop trigger if exists glistogram_on_auth_user_created on auth.users;
