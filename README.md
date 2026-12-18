@@ -28,7 +28,7 @@ Android-мессенджер на Kotlin + Jetpack Compose. Цель — соб�
 
 Push-уведомления, аудио- и видеозвонки, полноценные публичные каналы/каталоги, статусы доставки и прочтения для каждого сообщения, синхронизация контактов, сквозное end-to-end encryption, резервное копирование и production-мониторинг. Push-уведомления требуют Firebase-проекта и его Android-конфигурации; звонки требуют WebRTC и сигнальной инфраструктуры. Не выдавать текущую версию за полный аналог Telegram.
 
-## Подготовка Supabase
+## Переход на Appwrite (в процессе)\n\nAppwrite project configured for this branch:\n\n- Endpoint: `https://fra.cloud.appwrite.io/v1`\n- Project ID: `6b259fc50015d51e286d`\n- Android package: `com.glistogram.app`\n\nДобавлен Appwrite Android SDK и единая точка инициализации клиента. Текущая авторизация, сообщения и файлы пока продолжают работать через Supabase: миграция не переключена, пока в Appwrite не созданы Android platform, база данных, коллекции, bucket, права доступа и серверные функции. Это сделано намеренно, чтобы не сломать работающий вход и не потерять данные. Подробный план: `docs/APPWRITE_MIGRATION.md`.\n\nВ Appwrite Console добавь Android platform с package name `com.glistogram.app`. SDK Appwrite Android требует Android API 24+, поэтому минимальная версия приложения поднята с API 23 до API 24.\n\n## Подготовка Supabase
 
 Для нового проекта выполнить SQL-файлы в Supabase SQL Editor по порядку:
 
