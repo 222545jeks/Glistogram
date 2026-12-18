@@ -248,6 +248,11 @@ private object Backend {
             JSONObject().put("target_conversation", conversationId).put("target_user", userId), "return=minimal")
     }
 
+    suspend fun transferOwnership(session: UserSession, conversationId: String, newOwnerId: String) = withContext(Dispatchers.IO) {
+        request("/rest/v1/rpc/glistogram_transfer_ownership", "POST", session.accessToken,
+            JSONObject().put("target_conversation", conversationId).put("new_owner", newOwnerId), "return=minimal")
+    }
+
     suspend fun loadConversationMessages(session: UserSession, conversationId: String): List<ChatMessage> = withContext(Dispatchers.IO) {
         val raw = request("/rest/v1/glistogram_chat_messages?select=id,sender_id,body,created_at,reply_to,edited_at,message_type,attachment_path,forwarded_from_name,glistogram_profiles!glistogram_chat_messages_sender_profile_fkey(display_name)&conversation_id=eq.$conversationId&deleted_at=is.null&order=created_at.asc&limit=100", token = session.accessToken)
         val array = JSONArray(raw)
@@ -994,6 +999,7 @@ private fun ChatScreen(
     }
     var showInvite by remember { mutableStateOf(false) }
     var showMembers by remember { mutableStateOf(false) }
+    var transferTarget by remember { mutableStateOf<ChatParticipant?>(null) }
     var participants by remember(conversationId) { mutableStateOf<List<ChatParticipant>>(emptyList()) }
     val memberScope = rememberCoroutineScope()
     LaunchedEffect(conversationId) {
@@ -1196,6 +1202,9 @@ private fun ChatScreen(
                                     }
                                 }) { Text(if (person.role == "admin") "Снять админа" else "Админ") }
                             }
+                            if (myRole == "owner" && person.userId != session.userId) {
+                                TextButton(onClick = { transferTarget = person }) { Text("Владелец") }
+                            }
                             if ((myRole == "owner" || myRole == "admin") && person.role == "member" && person.userId != session.userId) {
                                 TextButton(onClick = {
                                     memberScope.launch {
@@ -1223,6 +1232,24 @@ private fun ChatScreen(
                     TextButton(onClick = { showMembers = false }) { Text("Закрыть") }
                 }
             }
+        )
+    }
+    if (transferTarget != null) {
+        val target = transferTarget!!
+        AlertDialog(
+            onDismissRequest = { transferTarget = null },
+            title = { Text("Передать владение?") },
+            text = { Text("Пользователь ${target.displayName} станет владельцем. Вы останетесь администратором и потеряете права владельца.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    memberScope.launch {
+                        runCatching { Backend.transferOwnership(session, conversationId, target.userId) }
+                            .onSuccess { participants = Backend.loadParticipants(session, conversationId); transferTarget = null }
+                            .onFailure { recordingError = it.message ?: "Не удалось передать владение"; transferTarget = null }
+                    }
+                }) { Text("Передать") }
+            },
+            dismissButton = { TextButton(onClick = { transferTarget = null }) { Text("Отмена") } }
         )
     }
     if (showInvite) {
