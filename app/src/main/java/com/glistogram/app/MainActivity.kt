@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -272,6 +273,8 @@ fun GlistogramApp(context: Context) {
     var profiles by remember { mutableStateOf<List<PublicProfile>>(emptyList()) }
     var selectedConversation by remember { mutableStateOf<MessengerConversation?>(null) }
     var chatMessages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
+    var replyTarget by remember { mutableStateOf<ChatMessage?>(null) }
+    var editTarget by remember { mutableStateOf<ChatMessage?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(session?.userId) {
@@ -338,21 +341,44 @@ fun GlistogramApp(context: Context) {
         } else if (selectedConversation != null) {
             val active = session!!
             val conversation = selectedConversation!!
-            ChatScreen(active, chatMessages, message, { message = it }, error, {
-                val text = message.trim()
-                if (text.isNotEmpty() && !busy) scope.launch {
-                    busy = true
-                    try {
-                        Backend.sendConversationMessage(active, conversation.id, text)
-                        message = ""
-                        chatMessages = Backend.loadConversationMessages(active, conversation.id)
-                        error = ""
-                    } catch (e: Exception) {
-                        error = e.message ?: "Не удалось отправить сообщение"
+            ChatScreen(
+                session = active, messages = chatMessages, value = message, onValue = { message = it },
+                error = error,
+                onSend = {
+                    val text = message.trim()
+                    if (text.isNotEmpty() && !busy) scope.launch {
+                        busy = true
+                        try {
+                            val editing = editTarget
+                            if (editing != null) {
+                                Backend.editConversationMessage(active, editing.id, text)
+                                editTarget = null
+                            } else {
+                                Backend.sendConversationMessage(active, conversation.id, text, replyTarget?.id)
+                                replyTarget = null
+                            }
+                            message = ""
+                            chatMessages = Backend.loadConversationMessages(active, conversation.id)
+                            error = ""
+                        } catch (e: Exception) { error = e.message ?: "Не удалось сохранить сообщение" }
+                        busy = false
                     }
-                    busy = false
+                },
+                onBack = { selectedConversation = null; message = ""; replyTarget = null; editTarget = null; error = "" },
+                busy = busy, conversationTitle = conversation.title, replyTarget = replyTarget, isEditing = editTarget != null,
+                onReply = { replyTarget = it; editTarget = null },
+                onEdit = { editTarget = it; replyTarget = null; message = it.content },
+                onCancelCompose = { replyTarget = null; editTarget = null; message = "" },
+                onDelete = { item ->
+                    scope.launch {
+                        try {
+                            Backend.deleteConversationMessage(active, item.id)
+                            chatMessages = Backend.loadConversationMessages(active, conversation.id)
+                            error = ""
+                        } catch (e: Exception) { error = e.message ?: "Не удалось удалить сообщение" }
+                    }
                 }
-            }, { selectedConversation = null; message = ""; error = "" }, busy, conversation.title)
+            )
         } else {
             val active = session!!
             HomeScreen(
@@ -647,13 +673,18 @@ private fun AuthField(value: String, onValue: (String) -> Unit, hint: String, se
 }
 
 @Composable
-private fun ChatScreen(session: UserSession, messages: List<ChatMessage>, value: String, onValue: (String) -> Unit,
-                       error: String, onSend: () -> Unit, onLogout: () -> Unit, busy: Boolean, conversationTitle: String = "Глистограм") {
+private fun ChatScreen(
+    session: UserSession, messages: List<ChatMessage>, value: String, onValue: (String) -> Unit,
+    error: String, onSend: () -> Unit, onBack: () -> Unit, busy: Boolean,
+    conversationTitle: String = "Глистограм", replyTarget: ChatMessage? = null, isEditing: Boolean = false,
+    onReply: (ChatMessage) -> Unit = {}, onEdit: (ChatMessage) -> Unit = {},
+    onCancelCompose: () -> Unit = {}, onDelete: (ChatMessage) -> Unit = {}
+) {
     Scaffold(
         containerColor = Color(0xFFE6EBEF),
         topBar = {
             Row(Modifier.fillMaxWidth().background(Blue).statusBarsPadding().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onLogout) { Icon(Icons.Default.ArrowBack, "Назад", tint = Color.White) }
+                IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Назад", tint = Color.White) }
                 Box(Modifier.size(42.dp).clip(CircleShape).background(Color.White.copy(alpha = .2f)), contentAlignment = Alignment.Center) {
                     Text(conversationTitle.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 21.sp)
                 }
@@ -665,16 +696,28 @@ private fun ChatScreen(session: UserSession, messages: List<ChatMessage>, value:
             }
         },
         bottomBar = {
-            Row(Modifier.fillMaxWidth().background(Color.White).navigationBarsPadding().padding(horizontal = 9.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f).clip(RoundedCornerShape(23.dp)).background(Bg).padding(horizontal = 15.dp, vertical = 13.dp)) {
-                    BasicTextField(value, onValue, modifier = Modifier.fillMaxWidth(), decorationBox = { inner ->
-                        if (value.isEmpty()) Text("Сообщение", color = Muted)
-                        inner()
-                    })
+            Column(Modifier.fillMaxWidth().background(Color.White).navigationBarsPadding()) {
+                if (replyTarget != null || isEditing) {
+                    Row(Modifier.fillMaxWidth().background(Bg).padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(if (isEditing) "Редактирование" else "Ответ на сообщение", color = Blue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(if (isEditing) "Измените текст и отправьте" else replyTarget?.content.orEmpty(),
+                                color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        TextButton(onClick = onCancelCompose) { Text("Отмена") }
+                    }
                 }
-                Spacer(Modifier.width(8.dp))
-                IconButton(onClick = onSend, enabled = !busy && value.isNotBlank(), modifier = Modifier.size(46.dp).clip(CircleShape).background(Blue)) {
-                    Icon(Icons.Default.Send, null, tint = Color.White)
+                Row(Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f).clip(RoundedCornerShape(23.dp)).background(Bg).padding(horizontal = 15.dp, vertical = 13.dp)) {
+                        BasicTextField(value, onValue, modifier = Modifier.fillMaxWidth(), decorationBox = { inner ->
+                            if (value.isEmpty()) Text(if (isEditing) "Новый текст" else "Сообщение", color = Muted)
+                            inner()
+                        })
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    IconButton(onClick = onSend, enabled = !busy && value.isNotBlank(), modifier = Modifier.size(46.dp).clip(CircleShape).background(Blue)) {
+                        Icon(Icons.Default.Send, null, tint = Color.White)
+                    }
                 }
             }
         }
@@ -690,11 +733,26 @@ private fun ChatScreen(session: UserSession, messages: List<ChatMessage>, value:
                 items(messages, key = { it.id }) { item ->
                     val mine = item.authorId == session.userId
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
-                        Column(Modifier.widthIn(max = 310.dp).clip(RoundedCornerShape(15.dp, 15.dp, if (mine) 4.dp else 15.dp, if (mine) 15.dp else 4.dp))
-                            .background(if (mine) Color(0xFFEEFFDE) else Color.White).padding(horizontal = 12.dp, vertical = 9.dp)) {
+                        var menuExpanded by remember(item.id) { mutableStateOf(false) }
+                        Column(Modifier.widthIn(max = 310.dp)
+                            .clip(RoundedCornerShape(15.dp, 15.dp, if (mine) 4.dp else 15.dp, if (mine) 15.dp else 4.dp))
+                            .background(if (mine) Color(0xFFEEFFDE) else Color.White)
+                            .combinedClickable(onClick = {}, onLongClick = { menuExpanded = true })
+                            .padding(horizontal = 12.dp, vertical = 9.dp)) {
                             if (!mine) Text(item.authorName, color = Blue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            if (item.replyTo != null) Text("Ответ на сообщение", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             Text(item.content, color = Ink, fontSize = 15.sp)
-                            Text(item.createdAt.replace("T", " ").take(16), Modifier.align(Alignment.End), color = Muted, fontSize = 9.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End, modifier = Modifier.align(Alignment.End)) {
+                                if (item.editedAt != null) Text("изм. ", color = Muted, fontSize = 9.sp)
+                                Text(item.createdAt.replace("T", " ").take(16), color = Muted, fontSize = 9.sp)
+                            }
+                            DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                                DropdownMenuItem(text = { Text("Ответить") }, onClick = { menuExpanded = false; onReply(item) })
+                                if (mine) {
+                                    DropdownMenuItem(text = { Text("Изменить") }, onClick = { menuExpanded = false; onEdit(item) })
+                                    DropdownMenuItem(text = { Text("Удалить") }, onClick = { menuExpanded = false; onDelete(item) })
+                                }
+                            }
                         }
                     }
                 }
