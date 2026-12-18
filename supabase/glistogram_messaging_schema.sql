@@ -191,6 +191,21 @@ begin
 end;
 $$;
 
+
+-- Relate conversation members to their public profile for contact names.
+do $
+begin
+  if not exists (
+    select 1 from pg_constraint where conname='glistogram_participants_user_profile_fkey'
+      and conrelid='public.glistogram_participants'::regclass
+  ) then
+    alter table public.glistogram_participants
+      add constraint glistogram_participants_user_profile_fkey
+      foreign key (user_id) references public.glistogram_profiles(user_id) on delete cascade;
+  end if;
+end;
+$;
+
 -- Keep conversation ordering in sync with its newest message.
 create or replace function public.glistogram_touch_conversation()
 returns trigger language plpgsql security definer set search_path = public
