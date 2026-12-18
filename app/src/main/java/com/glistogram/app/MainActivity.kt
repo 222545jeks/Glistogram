@@ -142,6 +142,7 @@ fun GlistogramApp(context: Context) {
         if (session == null) {
             AuthScreen(authTab, { authTab = it; codeSent = false; code = ""; error = "" }, codeSent,
                 email, { email = it }, code, { code = it }, displayName, { displayName = it }, error, busy,
+                onBack = { codeSent = false; code = ""; error = "" },
                 onRequestCode = {
                     scope.launch {
                         busy = true; error = ""
