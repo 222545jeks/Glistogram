@@ -528,7 +528,16 @@ fun GlistogramApp(context: Context) {
                 },
                 onBack = { selectedConversation = null; message = ""; replyTarget = null; editTarget = null; error = "" },
                 busy = busy, conversationTitle = conversation.title, conversationId = conversation.id, conversationKind = conversation.kind, replyTarget = replyTarget, isEditing = editTarget != null,
-                availableConversations = conversations.filterNot { it.id == conversation.id },\n                onForward = { original, target ->\n                    scope.launch {\n                        busy = true\n                        try { Backend.forwardTextMessage(active, target.id, original); chatMessages = Backend.loadConversationMessages(active, conversation.id); error = "Сообщение переслано" }\n                        catch (e: Exception) { error = e.message ?: "Не удалось переслать сообщение" }\n                        busy = false\n                    }\n                },\n                onAttach = { attachmentPicker.launch("*/*") }, onDownload = { Backend.downloadAttachment(context, active, it) },
+                availableConversations = conversations.filterNot { it.id == conversation.id },
+                onForward = { original, target ->
+                    scope.launch {
+                        busy = true
+                        try { Backend.forwardTextMessage(active, target.id, original); chatMessages = Backend.loadConversationMessages(active, conversation.id); error = "Сообщение переслано" }
+                        catch (e: Exception) { error = e.message ?: "Не удалось переслать сообщение" }
+                        busy = false
+                    }
+                },
+                onAttach = { attachmentPicker.launch("*/*") }, onDownload = { Backend.downloadAttachment(context, active, it) },
                 onReply = { replyTarget = it; editTarget = null },
                 onEdit = { editTarget = it; replyTarget = null; message = it.content },
                 onCancelCompose = { replyTarget = null; editTarget = null; message = "" },
@@ -871,9 +880,11 @@ private fun ChatScreen(
     error: String, onSend: () -> Unit, onBack: () -> Unit, busy: Boolean,
     conversationTitle: String = "Глистограм", conversationId: String = "", conversationKind: String = "direct", replyTarget: ChatMessage? = null, isEditing: Boolean = false,
     onReply: (ChatMessage) -> Unit = {}, onEdit: (ChatMessage) -> Unit = {},
-    onCancelCompose: () -> Unit = {}, onDelete: (ChatMessage) -> Unit = {}, onAttach: () -> Unit = {}, onDownload: (ChatMessage) -> Unit = {},\n    availableConversations: List<MessengerConversation> = emptyList(), onForward: (ChatMessage, MessengerConversation) -> Unit = { _, _ -> }
+    onCancelCompose: () -> Unit = {}, onDelete: (ChatMessage) -> Unit = {}, onAttach: () -> Unit = {}, onDownload: (ChatMessage) -> Unit = {},
+    availableConversations: List<MessengerConversation> = emptyList(), onForward: (ChatMessage, MessengerConversation) -> Unit = { _, _ -> }
 ) {
-    var showInvite by remember { mutableStateOf(false) }\n    var forwardMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var showInvite by remember { mutableStateOf(false) }
+    var forwardMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var inviteQuery by remember { mutableStateOf("") }
     var inviteProfiles by remember { mutableStateOf<List<PublicProfile>>(emptyList()) }
     var inviteError by remember { mutableStateOf("") }
