@@ -1,6 +1,10 @@
 package com.glistogram.app
 
 import android.content.Context
+import android.Manifest
+import android.content.pm.PackageManager
+import android.media.MediaRecorder
+import java.io.File
 import android.app.DownloadManager
 import android.net.Uri
 import android.os.Environment
@@ -229,7 +233,7 @@ private object Backend {
     }
 
     suspend fun uploadAttachment(context: Context, session: UserSession, conversationId: String, uri: Uri): Pair<String, String> = withContext(Dispatchers.IO) {
-        val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+        val mime = context.contentResolver.getType(uri) ?: if (uri.path?.endsWith(".m4a", true) == true) "audio/mp4" else "application/octet-stream"
         val extension = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "bin"
         val displayName = "файл_${System.currentTimeMillis()}.$extension"
         val path = "$conversationId/${session.userId}/${java.util.UUID.randomUUID()}.$extension"
@@ -503,7 +507,7 @@ fun GlistogramApp(context: Context) {
             val active = session!!
             val conversation = selectedConversation!!
             ChatScreen(
-                session = active, messages = chatMessages, conversations = conversations, value = message, onValue = { message = it },
+                context = context, session = active, messages = chatMessages, conversations = conversations, value = message, onValue = { message = it },
                 error = error,
                 onSend = {
                     val text = message.trim()
@@ -529,6 +533,18 @@ fun GlistogramApp(context: Context) {
                 busy = busy, conversationTitle = conversation.title, conversationId = conversation.id, conversationKind = conversation.kind, replyTarget = replyTarget, isEditing = editTarget != null,
                 availableConversations = conversations.filterNot { it.id == conversation.id },
                 onAttach = { attachmentPicker.launch("*/*") }, onDownload = { Backend.downloadAttachment(context, active, it) },
+                onSendVoice = { uri ->
+                    scope.launch {
+                        busy = true
+                        error = ""
+                        try {
+                            val (path, fileName) = Backend.uploadAttachment(context, active, conversation.id, uri)
+                            Backend.sendAttachmentMessage(active, conversation.id, path, fileName, "audio/mp4")
+                            chatMessages = Backend.loadConversationMessages(active, conversation.id)
+                        } catch (e: Exception) { error = e.message ?: "Не удалось отправить голосовое сообщение" }
+                        busy = false
+                    }
+                },
                 onForward = { item, target ->
                     scope.launch {
                         busy = true
@@ -879,13 +895,46 @@ private fun AuthField(value: String, onValue: (String) -> Unit, hint: String, se
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatScreen(
-    session: UserSession, messages: List<ChatMessage>, conversations: List<MessengerConversation>, value: String, onValue: (String) -> Unit,
+    context: Context, session: UserSession, messages: List<ChatMessage>, conversations: List<MessengerConversation>, value: String, onValue: (String) -> Unit,
     error: String, onSend: () -> Unit, onBack: () -> Unit, busy: Boolean,
     conversationTitle: String = "Глистограм", conversationId: String = "", conversationKind: String = "direct", replyTarget: ChatMessage? = null, isEditing: Boolean = false,
     onReply: (ChatMessage) -> Unit = {}, onEdit: (ChatMessage) -> Unit = {},
     onCancelCompose: () -> Unit = {}, onDelete: (ChatMessage) -> Unit = {}, onAttach: () -> Unit = {}, onDownload: (ChatMessage) -> Unit = {}, onForward: (ChatMessage, MessengerConversation) -> Unit = { _, _ -> },
-    availableConversations: List<MessengerConversation> = emptyList()
+    availableConversations: List<MessengerConversation> = emptyList(), onSendVoice: (Uri) -> Unit = {}
 ) {
+    var recording by remember { mutableStateOf(false) }
+    var recordingError by remember { mutableStateOf("") }
+    var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    var recordingFile by remember { mutableStateOf<File?>(null) }
+    val startRecording: () -> Unit = {
+        try {
+            val file = File(context.cacheDir, "voice_${System.currentTimeMillis()}.m4a")
+            val media = MediaRecorder()
+            media.setAudioSource(MediaRecorder.AudioSource.MIC)
+            media.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            media.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            media.setAudioEncodingBitRate(96000)
+            media.setAudioSamplingRate(44100)
+            media.setOutputFile(file.absolutePath)
+            media.prepare()
+            media.start()
+            recorder = media
+            recordingFile = file
+            recording = true
+            recordingError = ""
+        } catch (e: Exception) {
+            recorder?.release()
+            recorder = null
+            recording = false
+            recordingError = e.message ?: "Не удалось начать запись"
+        }
+    }
+    val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startRecording() else recordingError = "Разрешите доступ к микрофону для записи голосового сообщения"
+    }
+    DisposableEffect(Unit) {
+        onDispose { recorder?.let { runCatching { it.stop() }; runCatching { it.release() } } }
+    }
     var showInvite by remember { mutableStateOf(false) }
     var forwardMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var inviteQuery by remember { mutableStateOf("") }
@@ -913,6 +962,7 @@ private fun ChatScreen(
         },
         bottomBar = {
             Column(Modifier.fillMaxWidth().background(Color.White).navigationBarsPadding()) {
+                if (recording || recordingError.isNotBlank()) Text(if (recording) "● Идёт запись голосового сообщения — нажмите ■ для отправки" else recordingError, color = if (recording) Color(0xFFD32F2F) else Color(0xFFB3261E), fontSize = 11.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
                 if (replyTarget != null || isEditing) {
                     Row(Modifier.fillMaxWidth().background(Bg).padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -924,7 +974,30 @@ private fun ChatScreen(
                     }
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onAttach, enabled = !busy) { Text("＋", color = Blue, fontSize = 25.sp) }
+                    IconButton(onClick = onAttach, enabled = !busy && !recording) { Text("＋", color = Blue, fontSize = 25.sp) }
+                    IconButton(onClick = {
+                        if (recording) {
+                            val activeRecorder = recorder
+                            val file = recordingFile
+                            try {
+                                activeRecorder?.stop()
+                                activeRecorder?.release()
+                                recorder = null
+                                recording = false
+                                if (file != null && file.exists() && file.length() > 0L) onSendVoice(Uri.fromFile(file))
+                                else recordingError = "Запись слишком короткая"
+                            } catch (_: Exception) {
+                                runCatching { activeRecorder?.release() }
+                                recorder = null
+                                recording = false
+                                recordingError = "Не удалось сохранить запись. Попробуйте ещё раз."
+                                file?.delete()
+                            }
+                        } else {
+                            if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startRecording()
+                            else microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    }, enabled = !busy) { Text(if (recording) "■" else "🎙", color = if (recording) Color(0xFFD32F2F) else Blue, fontSize = 20.sp) }
                     Box(Modifier.weight(1f).clip(RoundedCornerShape(23.dp)).background(Bg).padding(horizontal = 15.dp, vertical = 13.dp)) {
                         BasicTextField(value, onValue, modifier = Modifier.fillMaxWidth(), decorationBox = { inner ->
                             if (value.isEmpty()) Text(if (isEditing) "Новый текст" else "Сообщение", color = Muted)
