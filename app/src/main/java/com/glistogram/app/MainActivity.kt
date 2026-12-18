@@ -959,6 +959,14 @@ private fun ChatScreen(
         onDispose { recorder?.let { runCatching { it.stop() }; runCatching { it.release() } } }
     }
     var showInvite by remember { mutableStateOf(false) }
+    var showMembers by remember { mutableStateOf(false) }
+    var participants by remember(conversationId) { mutableStateOf<List<ChatParticipant>>(emptyList()) }
+    val memberScope = rememberCoroutineScope()
+    LaunchedEffect(conversationId, conversationKind) {
+        if (conversationKind == "group" || conversationKind == "channel") {
+            runCatching { Backend.loadParticipants(session, conversationId) }.onSuccess { participants = it }
+        }
+    }
     var forwardMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var inviteQuery by remember { mutableStateOf("") }
     var inviteProfiles by remember { mutableStateOf<List<PublicProfile>>(emptyList()) }
@@ -979,7 +987,8 @@ private fun ChatScreen(
                     Text("Глистограм", color = Color.White.copy(alpha = .85f), fontSize = 11.sp)
                 }
                 if (conversationKind == "group" || conversationKind == "channel") {
-                    TextButton(onClick = { showInvite = true; inviteError = "" }) { Text("Добавить", color = Color.White) }
+                    TextButton(onClick = { showMembers = true }) { Text("Участники", color = Color.White) }
+                    TextButton(onClick = { showInvite = true; inviteError = "" }) { Text("＋", color = Color.White) }
                 }
             }
         },
@@ -1098,6 +1107,58 @@ private fun ChatScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { forwardMessage = null }) { Text("Закрыть") } }
+        )
+    }
+    if (showMembers) {
+        val myRole = participants.firstOrNull { it.userId == session.userId }?.role
+        AlertDialog(
+            onDismissRequest = { showMembers = false },
+            title = { Text("Участники · ${participants.size}") },
+            text = {
+                if (participants.isEmpty()) Text("Загружаем список участников…", color = Muted)
+                else LazyColumn(Modifier.heightIn(max = 380.dp)) {
+                    items(participants, key = { it.userId }) { person ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(person.displayName, color = Ink, fontWeight = FontWeight.SemiBold)
+                                Text(person.username?.let { "@$it · ${person.role}" } ?: person.role, color = Muted, fontSize = 11.sp)
+                            }
+                            if (myRole == "owner" && person.role != "owner") {
+                                TextButton(onClick = {
+                                    memberScope.launch {
+                                        runCatching { Backend.setParticipantRole(session, conversationId, person.userId, if (person.role == "admin") "member" else "admin") }
+                                            .onSuccess { participants = Backend.loadParticipants(session, conversationId) }
+                                            .onFailure { recordingError = it.message ?: "Не удалось изменить роль" }
+                                    }
+                                }) { Text(if (person.role == "admin") "Снять админа" else "Админ") }
+                            }
+                            if ((myRole == "owner" || myRole == "admin") && person.role == "member" && person.userId != session.userId) {
+                                TextButton(onClick = {
+                                    memberScope.launch {
+                                        runCatching { Backend.removeParticipant(session, conversationId, person.userId) }
+                                            .onSuccess { participants = Backend.loadParticipants(session, conversationId) }
+                                            .onFailure { recordingError = it.message ?: "Не удалось удалить участника" }
+                                    }
+                                }) { Text("Удалить", color = Color(0xFFB3261E)) }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Row {
+                    if (myRole != "owner" && participants.any { it.userId == session.userId }) {
+                        TextButton(onClick = {
+                            memberScope.launch {
+                                runCatching { Backend.removeParticipant(session, conversationId, session.userId) }
+                                    .onSuccess { showMembers = false; onBack() }
+                                    .onFailure { recordingError = it.message ?: "Не удалось выйти из группы" }
+                            }
+                        }) { Text("Выйти") }
+                    }
+                    TextButton(onClick = { showMembers = false }) { Text("Закрыть") }
+                }
+            }
         )
     }
     if (showInvite) {
