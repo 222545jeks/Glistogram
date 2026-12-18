@@ -193,7 +193,7 @@ $$;
 
 
 -- Relate conversation members to their public profile for contact names.
-do $
+do $$
 begin
   if not exists (
     select 1 from pg_constraint where conname='glistogram_participants_user_profile_fkey'
@@ -204,7 +204,7 @@ begin
       foreign key (user_id) references public.glistogram_profiles(user_id) on delete cascade;
   end if;
 end;
-$;
+$$;
 
 -- Keep conversation ordering in sync with its newest message.
 create or replace function public.glistogram_touch_conversation()
