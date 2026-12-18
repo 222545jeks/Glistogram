@@ -1,0 +1,116 @@
+-- Глистограм: основа личных чатов, групп и каналов.
+-- Выполнить после glistogram_schema.sql в Supabase SQL Editor.
+create extension if not exists pgcrypto;
+
+create table if not exists public.glistogram_profiles (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  username text unique,
+  display_name text not null default 'Пользователь' check (char_length(display_name) between 1 and 64),
+  bio text not null default '' check (char_length(bio) <= 160),
+  avatar_url text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint glistogram_username_format check (username is null or username ~ '^[A-Za-z0-9_]{5,32}$')
+);
+
+create table if not exists public.glistogram_conversations (
+  id uuid primary key default gen_random_uuid(),
+  kind text not null check (kind in ('direct','group','channel')),
+  title text,
+  description text not null default '' check (char_length(description) <= 255),
+  created_by uuid not null references auth.users(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  check ((kind = 'direct' and title is null) or (kind in ('group','channel') and title is not null and char_length(title) between 1 and 128))
+);
+
+create table if not exists public.glistogram_participants (
+  conversation_id uuid not null references public.glistogram_conversations(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  role text not null default 'member' check (role in ('owner','admin','member')),
+  joined_at timestamptz not null default now(),
+  last_read_at timestamptz,
+  primary key (conversation_id,user_id)
+);
+
+create table if not exists public.glistogram_chat_messages (
+  id uuid primary key default gen_random_uuid(),
+  conversation_id uuid not null references public.glistogram_conversations(id) on delete cascade,
+  sender_id uuid not null references auth.users(id) on delete cascade,
+  body text not null check (char_length(body) between 1 and 4000),
+  message_type text not null default 'text' check (message_type in ('text','photo','video','file','voice','location')),
+  reply_to uuid references public.glistogram_chat_messages(id) on delete set null,
+  edited_at timestamptz,
+  deleted_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists glistogram_chat_messages_conversation_time_idx
+  on public.glistogram_chat_messages(conversation_id, created_at desc);
+create index if not exists glistogram_participants_user_idx
+  on public.glistogram_participants(user_id, joined_at desc);
+
+-- SECURITY DEFINER helper prevents recursive RLS evaluation on participants.
+create or replace function public.glistogram_is_member(target_conversation uuid)
+returns boolean
+language sql stable security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.glistogram_participants p
+    where p.conversation_id = target_conversation and p.user_id = auth.uid()
+  );
+$$;
+revoke all on function public.glistogram_is_member(uuid) from public;
+grant execute on function public.glistogram_is_member(uuid) to authenticated;
+
+alter table public.glistogram_profiles enable row level security;
+alter table public.glistogram_conversations enable row level security;
+alter table public.glistogram_participants enable row level security;
+alter table public.glistogram_chat_messages enable row level security;
+
+drop policy if exists "profiles visible to signed in users" on public.glistogram_profiles;
+create policy "profiles visible to signed in users" on public.glistogram_profiles
+  for select to authenticated using (true);
+drop policy if exists "users manage own profile" on public.glistogram_profiles;
+create policy "users manage own profile" on public.glistogram_profiles
+  for all to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+drop policy if exists "members read conversations" on public.glistogram_conversations;
+create policy "members read conversations" on public.glistogram_conversations
+  for select to authenticated using (public.glistogram_is_member(id));
+drop policy if exists "signed in users create conversations" on public.glistogram_conversations;
+create policy "signed in users create conversations" on public.glistogram_conversations
+  for insert to authenticated with check (created_by = auth.uid());
+
+drop policy if exists "members read participants" on public.glistogram_participants;
+create policy "members read participants" on public.glistogram_participants
+  for select to authenticated using (public.glistogram_is_member(conversation_id));
+drop policy if exists "conversation creator adds first member" on public.glistogram_participants;
+create policy "conversation creator adds first member" on public.glistogram_participants
+  for insert to authenticated with check (
+    user_id = auth.uid() and exists (
+      select 1 from public.glistogram_conversations c
+      where c.id = conversation_id and c.created_by = auth.uid()
+    )
+  );
+
+drop policy if exists "members read chat messages" on public.glistogram_chat_messages;
+create policy "members read chat messages" on public.glistogram_chat_messages
+  for select to authenticated using (public.glistogram_is_member(conversation_id));
+drop policy if exists "members send own chat messages" on public.glistogram_chat_messages;
+create policy "members send own chat messages" on public.glistogram_chat_messages
+  for insert to authenticated with check (
+    sender_id = auth.uid() and public.glistogram_is_member(conversation_id)
+  );
+drop policy if exists "senders edit own chat messages" on public.glistogram_chat_messages;
+create policy "senders edit own chat messages" on public.glistogram_chat_messages
+  for update to authenticated using (sender_id = auth.uid()) with check (sender_id = auth.uid());
+
+grant select, insert, update on public.glistogram_profiles to authenticated;
+grant select, insert on public.glistogram_conversations to authenticated;
+grant select, insert on public.glistogram_participants to authenticated;
+grant select, insert, update on public.glistogram_chat_messages to authenticated;
+
+-- Private chat creation, invitation flows, channel publishing and moderation
+-- must be performed through validated server-side functions before production.
