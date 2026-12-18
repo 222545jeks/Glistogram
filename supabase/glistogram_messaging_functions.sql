@@ -112,3 +112,57 @@ grant execute on function public.glistogram_create_direct(uuid) to authenticated
 grant execute on function public.glistogram_create_group(text,text) to authenticated;
 grant execute on function public.glistogram_create_channel(text,text) to authenticated;
 grant execute on function public.glistogram_add_participant(uuid,uuid) to authenticated;
+
+
+alter table public.glistogram_chat_messages
+  add column if not exists forwarded_from_name text;
+
+create or replace function public.glistogram_forward_message(source_message uuid, target_conversation uuid)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  current_user_id uuid := auth.uid();
+  source_row public.glistogram_chat_messages%rowtype;
+  source_name text;
+  new_message uuid;
+begin
+  if current_user_id is null then raise exception 'Authentication required'; end if;
+
+  if not exists (
+    select 1 from public.glistogram_participants
+    where conversation_id = target_conversation and user_id = current_user_id
+  ) then raise exception 'You are not a member of the destination conversation'; end if;
+
+  if not exists (
+    select 1 from public.glistogram_participants p
+    join public.glistogram_conversations c on c.id=p.conversation_id
+    where p.conversation_id=target_conversation and p.user_id=current_user_id
+      and (c.kind <> 'channel' or p.role in ('owner','admin'))
+  ) then raise exception 'You cannot send messages to this destination'; end if;
+
+  select * into source_row
+  from public.glistogram_chat_messages m
+  where m.id=source_message and m.deleted_at is null
+    and exists (select 1 from public.glistogram_participants p
+      where p.conversation_id=m.conversation_id and p.user_id=current_user_id);
+
+  if source_row.id is null then raise exception 'Source message not found'; end if;
+  if source_row.message_type <> 'text' then raise exception 'Only text messages can be forwarded for now'; end if;
+
+  select coalesce(p.display_name,'Пользователь') into source_name
+  from public.glistogram_profiles p where p.user_id=source_row.sender_id;
+
+  insert into public.glistogram_chat_messages(
+    conversation_id,sender_id,body,message_type,forwarded_from_name
+  ) values (
+    target_conversation,current_user_id,source_row.body,'text',coalesce(source_name,'Пользователь')
+  ) returning id into new_message;
+
+  return new_message;
+end;
+$$;
+revoke all on function public.glistogram_forward_message(uuid,uuid) from public;
+grant execute on function public.glistogram_forward_message(uuid,uuid) to authenticated;
