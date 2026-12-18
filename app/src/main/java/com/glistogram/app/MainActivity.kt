@@ -194,7 +194,7 @@ private object Backend {
     suspend fun updateMyProfile(session: UserSession, displayName: String, username: String, bio: String) = withContext(Dispatchers.IO) {
         val body = JSONObject().put("display_name", displayName.trim()).put("bio", bio.trim().take(160))
             
-        body.put("username", username.trim().ifBlank { JSONObject.NULL })
+        if (username.isBlank()) body.put("username", JSONObject.NULL) else body.put("username", username.trim())
         request("/rest/v1/glistogram_profiles?user_id=eq.${session.userId}", "PATCH", session.accessToken, body, "return=minimal")
     }
 
@@ -542,7 +542,7 @@ fun GlistogramApp(context: Context) {
                             val updatedSession = active.copy(displayName = name.trim())
                             Backend.save(context, updatedSession)
                             session = updatedSession
-                            ownProfile = PublicProfile(active.userId, username.trim().ifBlank { null }, name.trim(), bio.trim())
+                            ownProfile = PublicProfile(active.userId, username.trim().takeIf { it.isNotBlank() }, name.trim(), bio.trim())
                             error = "Профиль сохранён"
                         } catch (e: Exception) { error = e.message ?: "Не удалось сохранить профиль" }
                         busy = false
