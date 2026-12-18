@@ -203,3 +203,19 @@ drop trigger if exists glistogram_message_updates_conversation on public.glistog
 create trigger glistogram_message_updates_conversation
 after insert on public.glistogram_chat_messages
 for each row execute procedure public.glistogram_touch_conversation();
+
+create or replace function public.glistogram_mark_message_edited()
+returns trigger language plpgsql set search_path = public
+as $$
+begin
+  if new.body is distinct from old.body then
+    new.edited_at := now();
+  end if;
+  return new;
+end;
+$$;
+revoke all on function public.glistogram_mark_message_edited() from public, anon, authenticated;
+drop trigger if exists glistogram_message_edited_at on public.glistogram_chat_messages;
+create trigger glistogram_message_edited_at
+before update of body on public.glistogram_chat_messages
+for each row execute procedure public.glistogram_mark_message_edited();
