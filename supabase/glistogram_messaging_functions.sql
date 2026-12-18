@@ -222,3 +222,18 @@ revoke all on function public.glistogram_set_participant_role(uuid,uuid,text) fr
 revoke all on function public.glistogram_remove_participant(uuid,uuid) from public, anon;
 grant execute on function public.glistogram_set_participant_role(uuid,uuid,text) to authenticated;
 grant execute on function public.glistogram_remove_participant(uuid,uuid) to authenticated;
+
+
+-- Record the authenticated participant's read position.
+create or replace function public.glistogram_mark_conversation_read(target_conversation uuid)
+returns void language plpgsql security definer set search_path = public
+as $$
+begin
+  if auth.uid() is null then raise exception 'Authentication required'; end if;
+  update public.glistogram_participants set last_read_at=now()
+  where conversation_id=target_conversation and user_id=auth.uid();
+  if not found then raise exception 'Conversation membership required'; end if;
+end;
+$$;
+revoke all on function public.glistogram_mark_conversation_read(uuid) from public, anon;
+grant execute on function public.glistogram_mark_conversation_read(uuid) to authenticated;
