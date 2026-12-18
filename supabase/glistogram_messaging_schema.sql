@@ -96,7 +96,7 @@ set search_path = public
 as $$
   select exists (
     select 1 from public.glistogram_participants p
-    where p.conversation_id = target_conversation and p.user_id = (select (select auth.uid()))
+    where p.conversation_id = target_conversation and p.user_id = (select auth.uid())
   );
 $$;
 
@@ -110,7 +110,7 @@ as $$
     from public.glistogram_participants p
     join public.glistogram_conversations c on c.id = p.conversation_id
     where p.conversation_id = target_conversation
-      and p.user_id = (select (select auth.uid()))
+      and p.user_id = (select auth.uid())
       and (c.kind <> 'channel' or p.role in ('owner', 'admin'))
   );
 $$;
@@ -128,15 +128,19 @@ drop policy if exists "profiles visible to signed in users" on public.glistogram
 create policy "profiles visible to signed in users" on public.glistogram_profiles
   for select to authenticated using (true);
 drop policy if exists "users manage own profile" on public.glistogram_profiles;
-create policy "users manage own profile" on public.glistogram_profiles
-  for all to authenticated using (user_id = (select (select auth.uid()))) with check (user_id = (select (select auth.uid())));
+drop policy if exists "users update own profile" on public.glistogram_profiles;
+drop policy if exists "users insert own profile" on public.glistogram_profiles;
+create policy "users update own profile" on public.glistogram_profiles
+  for update to authenticated using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
+create policy "users insert own profile" on public.glistogram_profiles
+  for insert to authenticated with check (user_id = (select auth.uid()));
 
 drop policy if exists "members read conversations" on public.glistogram_conversations;
 create policy "members read conversations" on public.glistogram_conversations
   for select to authenticated using ((select private.glistogram_is_member(id)));
 drop policy if exists "signed in users create conversations" on public.glistogram_conversations;
 create policy "signed in users create conversations" on public.glistogram_conversations
-  for insert to authenticated with check (created_by = (select (select auth.uid())));
+  for insert to authenticated with check (created_by = (select auth.uid()));
 
 drop policy if exists "members read participants" on public.glistogram_participants;
 create policy "members read participants" on public.glistogram_participants
@@ -144,9 +148,9 @@ create policy "members read participants" on public.glistogram_participants
 drop policy if exists "conversation creator adds first member" on public.glistogram_participants;
 create policy "conversation creator adds first member" on public.glistogram_participants
   for insert to authenticated with check (
-    user_id = (select (select auth.uid())) and exists (
+    user_id = (select auth.uid()) and exists (
       select 1 from public.glistogram_conversations c
-      where c.id = conversation_id and c.created_by = (select (select auth.uid()))
+      where c.id = conversation_id and c.created_by = (select auth.uid())
     )
   );
 
@@ -160,8 +164,8 @@ create policy "members send own chat messages" on public.glistogram_chat_message
   );
 drop policy if exists "senders edit own chat messages" on public.glistogram_chat_messages;
 create policy "senders edit own chat messages" on public.glistogram_chat_messages
-  for update to authenticated using (sender_id = (select (select auth.uid())) and (select private.glistogram_is_member(conversation_id)))
-  with check (sender_id = (select (select auth.uid())) and (select private.glistogram_is_member(conversation_id)));
+  for update to authenticated using (sender_id = (select auth.uid()) and (select private.glistogram_is_member(conversation_id)))
+  with check (sender_id = (select auth.uid()) and (select private.glistogram_is_member(conversation_id)));
 
 grant select, insert, update on public.glistogram_profiles to authenticated;
 grant select, insert on public.glistogram_conversations to authenticated;
