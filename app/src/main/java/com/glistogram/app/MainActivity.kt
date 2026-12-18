@@ -141,7 +141,7 @@ private object Backend {
 
     suspend fun searchProfiles(session: UserSession, query: String): List<PublicProfile> = withContext(Dispatchers.IO) {
         val encoded = URLEncoder.encode("*${query.trim()}*", "UTF-8")
-        val raw = request("/rest/v1/glistogram_profiles?select=user_id,username,display_name,bio&display_name=ilike.$encoded&order=display_name.asc&limit=50", token = session.accessToken)
+        val raw = request("/rest/v1/glistogram_profiles?select=user_id,username,display_name,bio&or=(display_name.ilike.$encoded,username.ilike.$encoded)&order=display_name.asc&limit=50", token = session.accessToken)
         val array = JSONArray(raw)
         (0 until array.length()).map { i ->
             val item = array.getJSONObject(i)
@@ -177,13 +177,13 @@ private object Backend {
     }
 
     suspend fun loadConversationMessages(session: UserSession, conversationId: String): List<ChatMessage> = withContext(Dispatchers.IO) {
-        val raw = request("/rest/v1/glistogram_chat_messages?select=id,sender_id,body,created_at,reply_to,edited_at&conversation_id=eq.$conversationId&deleted_at=is.null&order=created_at.asc&limit=100", token = session.accessToken)
+        val raw = request("/rest/v1/glistogram_chat_messages?select=id,sender_id,body,created_at,reply_to,edited_at,glistogram_profiles!glistogram_chat_messages_sender_profile_fkey(display_name)&conversation_id=eq.$conversationId&deleted_at=is.null&order=created_at.asc&limit=100", token = session.accessToken)
         val array = JSONArray(raw)
         (0 until array.length()).map { i ->
             val item = array.getJSONObject(i)
             val authorId = item.getString("sender_id")
             ChatMessage(item.getString("id"), authorId,
-                if (authorId == session.userId) session.displayName else "Пользователь",
+                item.optJSONObject("glistogram_profiles")?.optString("display_name")?.takeIf { it.isNotBlank() } ?: if (authorId == session.userId) session.displayName else "Пользователь",
                 item.getString("body"), item.optString("created_at"), item.optString("reply_to").takeIf { it.isNotBlank() && it != "null" }, item.optString("edited_at").takeIf { it.isNotBlank() && it != "null" }))
         }
     }
