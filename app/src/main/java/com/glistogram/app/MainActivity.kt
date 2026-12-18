@@ -447,6 +447,8 @@ fun GlistogramApp(context: Context) {
     var message by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var otpCooldownUntil by remember { mutableLongStateOf(0L) }
+    var otpCooldownSeconds by remember { mutableIntStateOf(0) }
     var homeTab by remember { mutableStateOf("Чаты") }
     var search by remember { mutableStateOf("") }
     var conversations by remember { mutableStateOf<List<MessengerConversation>>(emptyList()) }
@@ -457,6 +459,14 @@ fun GlistogramApp(context: Context) {
     var replyTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var editTarget by remember { mutableStateOf<ChatMessage?>(null) }
     val scope = rememberCoroutineScope()
+    LaunchedEffect(otpCooldownUntil) {
+        while (true) {
+            val remaining = ((otpCooldownUntil - System.currentTimeMillis() + 999L) / 1000L).coerceAtLeast(0L).toInt()
+            otpCooldownSeconds = remaining
+            if (remaining <= 0) break
+            delay(1000)
+        }
+    }
     val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         val active = session
         val conversation = selectedConversation
@@ -538,13 +548,23 @@ fun GlistogramApp(context: Context) {
     MaterialTheme(colorScheme = lightColorScheme(primary = Blue, background = Bg, surface = Color.White)) {
         if (session == null) {
             AuthScreen(authTab, { authTab = it; codeSent = false; code = ""; error = "" }, codeSent,
-                email, { email = it }, code, { code = it }, displayName, { displayName = it }, error, busy,
+                email, { email = it }, code, { code = it }, displayName, { displayName = it }, error, busy, otpCooldownSeconds,
                 onBack = { codeSent = false; code = ""; error = "" },
                 onRequestCode = {
-                    scope.launch {
+                    if (otpCooldownSeconds == 0) scope.launch {
                         busy = true; error = ""
-                        try { Backend.sendEmailCode(email, displayName, authTab); codeSent = true }
-                        catch (e: Exception) { error = e.message ?: "Не удалось отправить код" }
+                        try {
+                            Backend.sendEmailCode(email, displayName, authTab)
+                            codeSent = true
+                            otpCooldownUntil = System.currentTimeMillis() + 60_000L
+                        } catch (e: Exception) {
+                            error = e.message ?: "Не удалось отправить код"
+                            val normalized = error.lowercase(Locale.ROOT)
+                            if (normalized.contains("rate limit") || normalized.contains("too many") || normalized.contains("email rate")) {
+                                otpCooldownUntil = System.currentTimeMillis() + 10 * 60_000L
+                                error = "Supabase временно ограничил отправку писем. Подожди 10 минут, затем попробуй снова."
+                            }
+                        }
                         busy = false
                     }
                 },
@@ -898,7 +918,7 @@ private fun EmptyState(title: String, subtitle: String) {
 @Composable
 private fun AuthScreen(register: Boolean, onTab: (Boolean) -> Unit, codeSent: Boolean,
     email: String, onEmail: (String) -> Unit, code: String, onCode: (String) -> Unit,
-    name: String, onName: (String) -> Unit, error: String, busy: Boolean, onBack: () -> Unit,
+    name: String, onName: (String) -> Unit, error: String, busy: Boolean, resendWaitSeconds: Int, onBack: () -> Unit,
     onRequestCode: () -> Unit, onVerify: () -> Unit) {
     Column(Modifier.fillMaxSize().background(Color(0xFFF4F6F8)).padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
@@ -922,9 +942,9 @@ private fun AuthScreen(register: Boolean, onTab: (Boolean) -> Unit, codeSent: Bo
             if (register) AuthField(name, onName, "Ваше имя")
             AuthField(email, onEmail, "Электронная почта")
             if (error.isNotBlank()) Text(error, color = Color(0xFFB3261E), fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
-            Button(onClick = onRequestCode, enabled = !busy && email.contains("@") && (!register || name.isNotBlank()),
+            Button(onClick = onRequestCode, enabled = !busy && resendWaitSeconds == 0 && email.contains("@") && (!register || name.isNotBlank()),
                 modifier = Modifier.fillMaxWidth().padding(top = 12.dp).height(52.dp), shape = RoundedCornerShape(14.dp)) {
-                Text(if (busy) "Отправляем…" else "Получить код на почту")
+                Text(when { busy -> "Отправляем…"; resendWaitSeconds > 0 -> "Повторить через ${resendWaitSeconds / 60}:${(resendWaitSeconds % 60).toString().padStart(2, '0')}"; else -> "Получить код на почту" })
             }
             Text("Без пароля и ссылок: одноразовый код на почту.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 14.dp))
         } else {
