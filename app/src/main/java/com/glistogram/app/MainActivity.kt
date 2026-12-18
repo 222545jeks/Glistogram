@@ -65,7 +65,7 @@ private val Ink = Color(0xFF17212B)
 private val Muted = Color(0xFF81909D)
 
 data class UserSession(val accessToken: String, val refreshToken: String, val userId: String, val email: String, val displayName: String, val expiresAt: Long = 0L)
-data class ChatMessage(val id: String, val authorId: String, val authorName: String, val content: String, val createdAt: String, val replyTo: String? = null, val editedAt: String? = null, val messageType: String = "text", val attachmentPath: String? = null)
+data class ChatMessage(val id: String, val authorId: String, val authorName: String, val content: String, val createdAt: String, val replyTo: String? = null, val editedAt: String? = null, val messageType: String = "text", val attachmentPath: String? = null, val forwardedFromName: String? = null)
 data class MessengerConversation(val id: String, val kind: String, val title: String, val description: String)
 data class PublicProfile(val userId: String, val username: String?, val displayName: String, val bio: String)
 
@@ -217,14 +217,14 @@ private object Backend {
     }
 
     suspend fun loadConversationMessages(session: UserSession, conversationId: String): List<ChatMessage> = withContext(Dispatchers.IO) {
-        val raw = request("/rest/v1/glistogram_chat_messages?select=id,sender_id,body,created_at,reply_to,edited_at,message_type,attachment_path,glistogram_profiles!glistogram_chat_messages_sender_profile_fkey(display_name)&conversation_id=eq.$conversationId&deleted_at=is.null&order=created_at.asc&limit=100", token = session.accessToken)
+        val raw = request("/rest/v1/glistogram_chat_messages?select=id,sender_id,body,created_at,reply_to,edited_at,message_type,attachment_path,forwarded_from_name,glistogram_profiles!glistogram_chat_messages_sender_profile_fkey(display_name)&conversation_id=eq.$conversationId&deleted_at=is.null&order=created_at.asc&limit=100", token = session.accessToken)
         val array = JSONArray(raw)
         (0 until array.length()).map { i ->
             val item = array.getJSONObject(i)
             val authorId = item.getString("sender_id")
             ChatMessage(item.getString("id"), authorId,
                 item.optJSONObject("glistogram_profiles")?.optString("display_name")?.takeIf { it.isNotBlank() } ?: if (authorId == session.userId) session.displayName else "Пользователь",
-                item.getString("body"), item.optString("created_at"), item.optString("reply_to").takeIf { it.isNotBlank() && it != "null" }, item.optString("edited_at").takeIf { it.isNotBlank() && it != "null" }, item.optString("message_type", "text"), item.optString("attachment_path").takeIf { it.isNotBlank() && it != "null" })
+                item.getString("body"), item.optString("created_at"), item.optString("reply_to").takeIf { it.isNotBlank() && it != "null" }, item.optString("edited_at").takeIf { it.isNotBlank() && it != "null" }, item.optString("message_type", "text"), item.optString("attachment_path").takeIf { it.isNotBlank() && it != "null" }, item.optString("forwarded_from_name").takeIf { it.isNotBlank() && it != "null" })
         }
     }
 
@@ -505,7 +505,7 @@ fun GlistogramApp(context: Context) {
             val active = session!!
             val conversation = selectedConversation!!
             ChatScreen(
-                session = active, messages = chatMessages, value = message, onValue = { message = it },
+                session = active, messages = chatMessages, conversations = conversations, value = message, onValue = { message = it },
                 error = error,
                 onSend = {
                     val text = message.trim()
@@ -539,6 +539,18 @@ fun GlistogramApp(context: Context) {
                     }
                 },
                 onAttach = { attachmentPicker.launch("*/*") }, onDownload = { Backend.downloadAttachment(context, active, it) },
+                onForward = { item, target ->
+                    scope.launch {
+                        busy = true
+                        try {
+                            Backend.forwardTextMessage(active, item.id, target.id)
+                            if (target.id == conversation.id) chatMessages = Backend.loadConversationMessages(active, conversation.id)
+                            conversations = Backend.loadConversations(active)
+                            error = "Сообщение переслано"
+                        } catch (e: Exception) { error = e.message ?: "Не удалось переслать сообщение" }
+                        busy = false
+                    }
+                },
                 onReply = { replyTarget = it; editTarget = null },
                 onEdit = { editTarget = it; replyTarget = null; message = it.content },
                 onCancelCompose = { replyTarget = null; editTarget = null; message = "" },
@@ -877,11 +889,11 @@ private fun AuthField(value: String, onValue: (String) -> Unit, hint: String, se
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatScreen(
-    session: UserSession, messages: List<ChatMessage>, value: String, onValue: (String) -> Unit,
+    session: UserSession, messages: List<ChatMessage>, conversations: List<MessengerConversation>, value: String, onValue: (String) -> Unit,
     error: String, onSend: () -> Unit, onBack: () -> Unit, busy: Boolean,
     conversationTitle: String = "Глистограм", conversationId: String = "", conversationKind: String = "direct", replyTarget: ChatMessage? = null, isEditing: Boolean = false,
     onReply: (ChatMessage) -> Unit = {}, onEdit: (ChatMessage) -> Unit = {},
-    onCancelCompose: () -> Unit = {}, onDelete: (ChatMessage) -> Unit = {}, onAttach: () -> Unit = {}, onDownload: (ChatMessage) -> Unit = {},
+    onCancelCompose: () -> Unit = {}, onDelete: (ChatMessage) -> Unit = {}, onAttach: () -> Unit = {}, onDownload: (ChatMessage) -> Unit = {}, onForward: (ChatMessage, MessengerConversation) -> Unit = { _, _ -> },
     availableConversations: List<MessengerConversation> = emptyList(), onForward: (ChatMessage, MessengerConversation) -> Unit = { _, _ -> }
 ) {
     var showInvite by remember { mutableStateOf(false) }
@@ -955,6 +967,7 @@ private fun ChatScreen(
                             .combinedClickable(onClick = {}, onLongClick = { menuExpanded = true })
                             .padding(horizontal = 12.dp, vertical = 9.dp)) {
                             if (!mine) Text(item.authorName, color = Blue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            if (item.forwardedFromName != null) Text("Переслано от ${item.forwardedFromName}", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             if (item.replyTo != null) Text("Ответ на сообщение", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             if (item.attachmentPath != null) Text("↓  ${item.content}", color = Blue, fontSize = 14.sp, modifier = Modifier.clickable { onDownload(item) }.padding(vertical = 3.dp))
                             else Text(item.content, color = Ink, fontSize = 15.sp)
