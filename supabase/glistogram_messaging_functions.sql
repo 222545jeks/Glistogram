@@ -237,3 +237,50 @@ end;
 $$;
 revoke all on function public.glistogram_mark_conversation_read(uuid) from public, anon;
 grant execute on function public.glistogram_mark_conversation_read(uuid) to authenticated;
+
+
+create or replace function public.glistogram_transfer_ownership(
+  target_conversation uuid,
+  new_owner uuid
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  current_user_id uuid := auth.uid();
+  actor_role text;
+  target_role text;
+  target_kind text;
+begin
+  if current_user_id is null then raise exception 'Authentication required'; end if;
+  if new_owner is null or new_owner = current_user_id then raise exception 'Choose another participant'; end if;
+
+  select c.kind, actor.role, target.role
+    into target_kind, actor_role, target_role
+  from public.glistogram_conversations c
+  join public.glistogram_participants actor
+    on actor.conversation_id=c.id and actor.user_id=current_user_id
+  join public.glistogram_participants target
+    on target.conversation_id=c.id and target.user_id=new_owner
+  where c.id=target_conversation
+  for update of c;
+
+  if coalesce(target_kind,'') not in ('group','channel') or coalesce(actor_role,'') <> 'owner' then
+    raise exception 'Only the current owner can transfer ownership';
+  end if;
+  if target_role is null then raise exception 'New owner must be a participant'; end if;
+
+  update public.glistogram_participants
+    set role='admin'
+    where conversation_id=target_conversation and user_id=current_user_id;
+
+  update public.glistogram_participants
+    set role='owner'
+    where conversation_id=target_conversation and user_id=new_owner;
+end;
+$$;
+
+revoke all on function public.glistogram_transfer_ownership(uuid,uuid) from public, anon;
+grant execute on function public.glistogram_transfer_ownership(uuid,uuid) to authenticated;
