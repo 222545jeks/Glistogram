@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [ main ]
   push:
-    branches: [ main, rebuild/telegram-like-v2 ]
+    branches: [ main, rebuild/telegram-like-v2, migration/appwrite-backend ]
   workflow_dispatch:
 
 permissions:
