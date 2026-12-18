@@ -38,6 +38,10 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -200,7 +204,8 @@ private object Backend {
     }
 
     suspend fun deleteConversationMessage(session: UserSession, messageId: String) = withContext(Dispatchers.IO) {
-        val body = JSONObject().put("deleted_at", java.time.Instant.now().toString())
+        val timestamp = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date())
+        val body = JSONObject().put("deleted_at", timestamp)
         request("/rest/v1/glistogram_chat_messages?id=eq.$messageId&sender_id=eq.${session.userId}", "PATCH", session.accessToken, body, "return=minimal")
     }
 
