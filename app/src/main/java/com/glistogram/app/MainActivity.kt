@@ -81,21 +81,19 @@ private object Backend {
         } finally { conn.disconnect() }
     }
 
-    suspend fun signIn(context: Context, email: String, password: String, displayName: String): UserSession = withContext(Dispatchers.IO) {
-        val json = JSONObject().put("email", email.trim()).put("password", password)
-        val data = JSONObject(request("/auth/v1/token?grant_type=password", "POST", body = json))
-        val user = data.getJSONObject("user")
-        UserSession(data.getString("access_token"), data.optString("refresh_token"), user.getString("id"), email.trim(), displayName.ifBlank { email.substringBefore("@") })
-            .also { save(context, it) }
+    suspend fun sendEmailCode(email: String, displayName: String, register: Boolean) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("email", email.trim()).put("create_user", register)
+        if (register) body.put("data", JSONObject().put("display_name", displayName.trim()))
+        request("/auth/v1/otp", "POST", body = body)
     }
 
-    suspend fun signUp(context: Context, email: String, password: String, displayName: String): UserSession? = withContext(Dispatchers.IO) {
-        val json = JSONObject().put("email", email.trim()).put("password", password)
-        val data = JSONObject(request("/auth/v1/signup", "POST", body = json))
-        val token = data.optString("access_token")
-        val user = data.optJSONObject("user") ?: data
-        if (token.isBlank() || user.optString("id").isBlank()) return@withContext null
-        UserSession(token, data.optString("refresh_token"), user.getString("id"), email.trim(), displayName.trim().ifBlank { email.substringBefore("@") })
+    suspend fun verifyEmailCode(context: Context, email: String, code: String, displayName: String): UserSession = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("email", email.trim()).put("token", code.trim()).put("type", "email")
+        val data = JSONObject(request("/auth/v1/verify", "POST", body = body))
+        val user = data.getJSONObject("user")
+        val metadata = user.optJSONObject("user_metadata")
+        val resolvedName = displayName.trim().ifBlank { metadata?.optString("display_name")?.takeIf { it.isNotBlank() } ?: email.substringBefore("@") }
+        UserSession(data.getString("access_token"), data.optString("refresh_token"), user.getString("id"), email.trim(), resolvedName)
             .also { save(context, it) }
     }
 
@@ -131,28 +129,37 @@ private object Backend {
 fun GlistogramApp(context: Context) {
     var session by remember { mutableStateOf(Backend.restore(context)) }
     var authTab by remember { mutableStateOf(false) }
+    var codeSent by remember { mutableStateOf(false) }
     var email by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var messages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
     val scope = rememberCoroutineScope()
-
     MaterialTheme(colorScheme = lightColorScheme(primary = Blue, background = Bg, surface = Color.White)) {
         if (session == null) {
-            AuthScreen(authTab, { authTab = it }, email, { email = it }, password, { password = it }, displayName, { displayName = it }, error, busy) {
-                scope.launch {
-                    busy = true; error = ""
-                    try {
-                        val result = if (authTab) Backend.signUp(context, email, password, displayName) else Backend.signIn(context, email, password, displayName)
-                        if (result != null) { session = result; messages = Backend.loadMessages(result) }
-                        else error = "Аккаунт создан. Подтверди адрес электронной почты, затем войди."
-                    } catch (e: Exception) { error = e.message ?: "Не удалось выполнить запрос" }
-                    busy = false
-                }
-            }
+            AuthScreen(authTab, { authTab = it; codeSent = false; code = ""; error = "" }, codeSent,
+                email, { email = it }, code, { code = it }, displayName, { displayName = it }, error, busy,
+                onRequestCode = {
+                    scope.launch {
+                        busy = true; error = ""
+                        try { Backend.sendEmailCode(email, displayName, authTab); codeSent = true }
+                        catch (e: Exception) { error = e.message ?: "Не удалось отправить код" }
+                        busy = false
+                    }
+                },
+                onVerify = {
+                    scope.launch {
+                        busy = true; error = ""
+                        try {
+                            val result = Backend.verifyEmailCode(context, email, code, displayName)
+                            session = result; messages = Backend.loadMessages(result)
+                        } catch (e: Exception) { error = e.message ?: "Неверный код или срок его действия истёк" }
+                        busy = false
+                    }
+                })
         } else {
             LaunchedEffect(session?.userId) {
                 val active = session ?: return@LaunchedEffect
@@ -165,51 +172,63 @@ fun GlistogramApp(context: Context) {
             ChatScreen(session!!, messages, message, { message = it }, error, {
                 val active = session ?: return@ChatScreen
                 val text = message.trim()
-                if (text.isNotEmpty() && !busy) {
-                    scope.launch {
-                        busy = true
-                        try { Backend.sendMessage(active, text); message = ""; messages = Backend.loadMessages(active); error = "" }
-                        catch (e: Exception) { error = e.message ?: "Не удалось отправить сообщение" }
-                        busy = false
-                    }
+                if (text.isNotEmpty() && !busy) scope.launch {
+                    busy = true
+                    try { Backend.sendMessage(active, text); message = ""; messages = Backend.loadMessages(active); error = "" }
+                    catch (e: Exception) { error = e.message ?: "Не удалось отправить сообщение" }
+                    busy = false
                 }
             }, {
-                Backend.clear(context); session = null; messages = emptyList()
+                Backend.clear(context); session = null; messages = emptyList(); codeSent = false; code = ""
             }, busy)
         }
     }
 }
 
 @Composable
-private fun AuthScreen(register: Boolean, onTab: (Boolean) -> Unit, email: String, onEmail: (String) -> Unit,
-                       password: String, onPassword: (String) -> Unit, name: String, onName: (String) -> Unit,
-                       error: String, busy: Boolean, onSubmit: () -> Unit) {
-    Column(Modifier.fillMaxSize().background(Bg).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Box(Modifier.size(76.dp).clip(CircleShape).background(Blue), contentAlignment = Alignment.Center) {
-            Text("G", color = Color.White, fontSize = 42.sp, fontWeight = FontWeight.Bold)
+private fun AuthScreen(register: Boolean, onTab: (Boolean) -> Unit, codeSent: Boolean,
+    email: String, onEmail: (String) -> Unit, code: String, onCode: (String) -> Unit,
+    name: String, onName: (String) -> Unit, error: String, busy: Boolean,
+    onRequestCode: () -> Unit, onVerify: () -> Unit) {
+    Column(Modifier.fillMaxSize().background(Color(0xFFF4F6F8)).padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        Box(Modifier.size(82.dp).clip(CircleShape).background(Blue), contentAlignment = Alignment.Center) {
+            Text("G", color = Color.White, fontSize = 46.sp, fontWeight = FontWeight.Bold)
         }
-        Spacer(Modifier.height(15.dp))
-        Text("Глистограм", color = Ink, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(18.dp))
+        Text("Глистограм", color = Ink, fontSize = 30.sp, fontWeight = FontWeight.Bold)
         Text("Общайтесь без границ", color = Muted, fontSize = 14.sp)
-        Spacer(Modifier.height(28.dp))
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White).padding(4.dp)) {
-            listOf(false to "Вход", true to "Регистрация").forEach { (value, label) ->
-                Box(Modifier.weight(1f).clip(RoundedCornerShape(11.dp)).background(if (register == value) Blue else Color.White).clickable { onTab(value) }.padding(12.dp), contentAlignment = Alignment.Center) {
-                    Text(label, color = if (register == value) Color.White else Muted, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(30.dp))
+        if (!codeSent) {
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White).padding(4.dp)) {
+                listOf(false to "Вход", true to "Регистрация").forEach { (value, label) ->
+                    Box(Modifier.weight(1f).clip(RoundedCornerShape(11.dp)).background(if (register == value) Blue else Color.White)
+                        .clickable { onTab(value) }.padding(12.dp), contentAlignment = Alignment.Center) {
+                        Text(label, color = if (register == value) Color.White else Muted, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
+            Spacer(Modifier.height(16.dp))
+            if (register) AuthField(name, onName, "Ваше имя")
+            AuthField(email, onEmail, "Электронная почта")
+            if (error.isNotBlank()) Text(error, color = Color(0xFFB3261E), fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
+            Button(onClick = onRequestCode, enabled = !busy && email.contains("@") && (!register || name.isNotBlank()),
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp).height(52.dp), shape = RoundedCornerShape(14.dp)) {
+                Text(if (busy) "Отправляем…" else "Получить код на почту")
+            }
+            Text("Без пароля и ссылок: одноразовый код на почту.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 14.dp))
+        } else {
+            Text("Проверьте почту", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text("Мы отправили код на $email", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp, bottom = 18.dp))
+            AuthField(code, { onCode(it.filter(Char::isDigit).take(6)) }, "Код из письма")
+            if (error.isNotBlank()) Text(error, color = Color(0xFFB3261E), fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
+            Button(onClick = onVerify, enabled = !busy && code.length == 6,
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp).height(52.dp), shape = RoundedCornerShape(14.dp)) {
+                Text(if (busy) "Проверяем…" else "Подтвердить и войти")
+            }
+            Text("Если адрес указан неверно, вернитесь назад и начните заново.", color = Muted, fontSize = 11.sp)
+            Text("Код действует ограниченное время. Не сообщайте его никому.", color = Muted, fontSize = 11.sp)
         }
-        Spacer(Modifier.height(15.dp))
-        if (register) AuthField(name, onName, "Как вас называть")
-        AuthField(email, onEmail, "Электронная почта")
-        AuthField(password, onPassword, "Пароль", true)
-        if (error.isNotBlank()) Text(error, color = Color(0xFFB3261E), fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
-        Button(onClick = onSubmit, enabled = !busy && email.contains("@") && password.length >= 8 && (!register || name.isNotBlank()),
-            modifier = Modifier.fillMaxWidth().padding(top = 12.dp).height(50.dp), shape = RoundedCornerShape(14.dp)) {
-            Text(if (busy) "Подождите…" else if (register) "Создать аккаунт" else "Войти")
-        }
-        Spacer(Modifier.height(12.dp))
-        Text("Пароль должен содержать не менее 8 символов.", color = Muted, fontSize = 11.sp)
     }
 }
 
