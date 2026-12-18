@@ -181,6 +181,23 @@ private object Backend {
         }
     }
 
+    suspend fun loadMyProfile(session: UserSession): PublicProfile? = withContext(Dispatchers.IO) {
+        val raw = request("/rest/v1/glistogram_profiles?select=user_id,username,display_name,bio&user_id=eq.${session.userId}&limit=1", token = session.accessToken)
+        val rows = JSONArray(raw)
+        if (rows.length() == 0) null else {
+            val row = rows.getJSONObject(0)
+            PublicProfile(row.getString("user_id"), row.optString("username").takeIf { it.isNotBlank() && it != "null" },
+                row.optString("display_name", session.displayName), row.optString("bio", ""))
+        }
+    }
+
+    suspend fun updateMyProfile(session: UserSession, displayName: String, username: String, bio: String) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("display_name", displayName.trim()).put("bio", bio.trim().take(160))
+            .put("updated_at", java.time.Instant.now().toString())
+        body.put("username", username.trim().ifBlank { JSONObject.NULL })
+        request("/rest/v1/glistogram_profiles?user_id=eq.${session.userId}", "PATCH", session.accessToken, body, "return=minimal")
+    }
+
     suspend fun createDirect(session: UserSession, otherUserId: String): String = withContext(Dispatchers.IO) {
         request("/rest/v1/rpc/glistogram_create_direct", "POST", session.accessToken,
             JSONObject().put("other_user", otherUserId)).trim().trim('"')
@@ -372,7 +389,7 @@ fun GlistogramApp(context: Context) {
     var homeTab by remember { mutableStateOf("Чаты") }
     var search by remember { mutableStateOf("") }
     var conversations by remember { mutableStateOf<List<MessengerConversation>>(emptyList()) }
-    var profiles by remember { mutableStateOf<List<PublicProfile>>(emptyList()) }
+    var profiles by remember { mutableStateOf<List<PublicProfile>>(emptyList()) }\n    var ownProfile by remember { mutableStateOf<PublicProfile?>(null) }
     var selectedConversation by remember { mutableStateOf<MessengerConversation?>(null) }
     var chatMessages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
     var replyTarget by remember { mutableStateOf<ChatMessage?>(null) }
@@ -398,6 +415,8 @@ fun GlistogramApp(context: Context) {
 
     LaunchedEffect(session?.userId) {
         var active = session ?: return@LaunchedEffect
+        try { ownProfile = Backend.loadMyProfile(active) } catch (_: Exception) { }
+
         while (true) {
             try {
                 if (active.expiresAt > 0L && active.expiresAt - System.currentTimeMillis() / 1000 < 120L) {
@@ -581,7 +600,7 @@ private fun HomeScreen(
     onLogout: () -> Unit
 ) {
     var showCreate by remember { mutableStateOf(false) }
-    var newTitle by remember { mutableStateOf("") }
+    var newTitle by remember { mutableStateOf("") }\n    var profileName by remember(session.userId) { mutableStateOf(ownProfile?.displayName ?: session.displayName) }\n    var profileUsername by remember(session.userId) { mutableStateOf(ownProfile?.username.orEmpty()) }\n    var profileBio by remember(session.userId) { mutableStateOf(ownProfile?.bio.orEmpty()) }
     Scaffold(
         containerColor = Bg,
         topBar = {
@@ -699,8 +718,17 @@ private fun HomeScreen(
                                 Text(session.email, color = Muted, fontSize = 12.sp)
                             }
                         }
-                        Text("Настройки", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                        Text("Профиль создан после подтверждения электронной почты.", color = Muted, fontSize = 13.sp)
+                        Text("Настройки профиля", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        OutlinedTextField(value = profileName, onValueChange = { profileName = it.take(64) },
+                            label = { Text("Имя") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = profileUsername, onValueChange = { profileUsername = it.filter { ch -> ch.isLetterOrDigit() || ch == '_' }.take(32) },
+                            label = { Text("Username") }, prefix = { Text("@") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = profileBio, onValueChange = { profileBio = it.take(160) },
+                            label = { Text("О себе") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
+                        Text("Username: 5–32 символа, латинские буквы, цифры и _.", color = Muted, fontSize = 11.sp)
+                        Button(onClick = { onSaveProfile(profileName, profileUsername, profileBio) },
+                            enabled = profileName.isNotBlank() && (profileUsername.isBlank() || profileUsername.length >= 5),
+                            modifier = Modifier.fillMaxWidth()) { Text("Сохранить профиль") }
                         OutlinedButton(onClick = onLogout, modifier = Modifier.fillMaxWidth()) { Text("Выйти из аккаунта") }
                         Text("Глистограм · ранняя версия", color = Muted, fontSize = 11.sp)
                     }
