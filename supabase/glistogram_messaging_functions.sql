@@ -16,6 +16,11 @@ begin
     raise exception 'Recipient profile not found';
   end if;
 
+  -- Serialize creation for this unordered user pair to avoid duplicate direct chats.
+  perform pg_advisory_xact_lock(hashtextextended(
+    least(current_user_id::text, other_user::text) || ':' || greatest(current_user_id::text, other_user::text), 0
+  ));
+
   select c.id into result_id
   from public.glistogram_conversations c
   where c.kind = 'direct'
