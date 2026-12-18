@@ -73,7 +73,7 @@ data class UserSession(val accessToken: String, val refreshToken: String, val us
 data class ChatMessage(val id: String, val authorId: String, val authorName: String, val content: String, val createdAt: String, val replyTo: String? = null, val editedAt: String? = null, val messageType: String = "text", val attachmentPath: String? = null, val forwardedFromName: String? = null)
 data class MessengerConversation(val id: String, val kind: String, val title: String, val description: String)
 data class PublicProfile(val userId: String, val username: String?, val displayName: String, val bio: String)
-data class ChatParticipant(val userId: String, val displayName: String, val username: String?, val role: String)
+data class ChatParticipant(val userId: String, val displayName: String, val username: String?, val role: String, val lastReadAt: String?)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -228,13 +228,13 @@ private object Backend {
     }
 
     suspend fun loadParticipants(session: UserSession, conversationId: String): List<ChatParticipant> = withContext(Dispatchers.IO) {
-        val raw = request("/rest/v1/glistogram_participants?select=user_id,role,glistogram_profiles!glistogram_participants_user_profile_fkey(display_name,username)&conversation_id=eq.$conversationId&order=joined_at.asc", token = session.accessToken)
+        val raw = request("/rest/v1/glistogram_participants?select=user_id,role,last_read_at,glistogram_profiles!glistogram_participants_user_profile_fkey(display_name,username)&conversation_id=eq.$conversationId&order=joined_at.asc", token = session.accessToken)
         val rows = JSONArray(raw)
         (0 until rows.length()).map { i ->
             val row = rows.getJSONObject(i)
             val profile = row.optJSONObject("glistogram_profiles")
             ChatParticipant(row.getString("user_id"), profile?.optString("display_name")?.takeIf { it.isNotBlank() } ?: "Пользователь",
-                profile?.optString("username")?.takeIf { it.isNotBlank() && it != "null" }, row.optString("role", "member"))
+                profile?.optString("username")?.takeIf { it.isNotBlank() && it != "null" }, row.optString("role", "member"), row.optString("last_read_at").takeIf { it.isNotBlank() && it != "null" })
         }
     }
 
@@ -996,9 +996,10 @@ private fun ChatScreen(
     var showMembers by remember { mutableStateOf(false) }
     var participants by remember(conversationId) { mutableStateOf<List<ChatParticipant>>(emptyList()) }
     val memberScope = rememberCoroutineScope()
-    LaunchedEffect(conversationId, conversationKind) {
-        if (conversationKind == "group" || conversationKind == "channel") {
+    LaunchedEffect(conversationId) {
+        while (true) {
             runCatching { Backend.loadParticipants(session, conversationId) }.onSuccess { participants = it }
+            delay(5000)
         }
     }
     var forwardMessage by remember { mutableStateOf<ChatMessage?>(null) }
@@ -1127,6 +1128,11 @@ private fun ChatScreen(
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End, modifier = Modifier.align(Alignment.End)) {
                                 if (item.editedAt != null) Text("изм. ", color = Muted, fontSize = 9.sp)
                                 Text(item.createdAt.replace("T", " ").take(16), color = Muted, fontSize = 9.sp)
+                                if (mine) {
+                                    val peerReadAt = participants.firstOrNull { it.userId != session.userId }?.lastReadAt
+                                    val isRead = peerReadAt != null && peerReadAt >= item.createdAt
+                                    Text(if (isRead) "  ✓✓" else "  ✓", color = if (isRead) Color(0xFF3390EC) else Muted, fontSize = 10.sp)
+                                }
                             }
                             DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                                 DropdownMenuItem(text = { Text("Ответить") }, onClick = { menuExpanded = false; onReply(item) })
