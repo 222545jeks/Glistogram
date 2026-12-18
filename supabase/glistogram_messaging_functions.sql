@@ -87,7 +87,8 @@ begin
   join public.glistogram_conversations c on c.id=p.conversation_id
   where p.conversation_id=target_conversation and p.user_id=auth.uid();
 
-  if current_role not in ('owner','admin') or target_kind not in ('group','channel') then
+  -- COALESCE is essential: a missing membership row must deny, not pass via SQL NULL.
+  if coalesce(current_role, '') not in ('owner','admin') or coalesce(target_kind, '') not in ('group','channel') then
     raise exception 'Not allowed to add participants';
   end if;
   if not exists (select 1 from public.glistogram_profiles where user_id=new_user) then
