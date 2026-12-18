@@ -578,16 +578,16 @@ private fun ChatScreen(session: UserSession, messages: List<ChatMessage>, value:
     Scaffold(
         containerColor = Color(0xFFE6EBEF),
         topBar = {
-            Row(Modifier.fillMaxWidth().background(Blue).statusBarsPadding().padding(horizontal = 15.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().background(Blue).statusBarsPadding().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onLogout) { Icon(Icons.Default.ArrowBack, "Назад", tint = Color.White) }
                 Box(Modifier.size(42.dp).clip(CircleShape).background(Color.White.copy(alpha = .2f)), contentAlignment = Alignment.Center) {
-                    Text("G", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 23.sp)
+                    Text(conversationTitle.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 21.sp)
                 }
                 Spacer(Modifier.width(11.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(conversationTitle, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                    Text("Глистограм · ${session.displayName}", color = Color.White.copy(alpha = .85f), fontSize = 11.sp)
+                    Text(conversationTitle, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("в сети · Глистограм", color = Color.White.copy(alpha = .85f), fontSize = 11.sp)
                 }
-                IconButton(onClick = onLogout) { Icon(Icons.Default.Logout, null, tint = Color.White) }
             }
         },
         bottomBar = {
