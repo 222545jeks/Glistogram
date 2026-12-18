@@ -296,6 +296,24 @@ private object Backend {
         request("/rest/v1/glistogram_chat_messages", "POST", session.accessToken, body, "return=minimal")
     }
 
+    suspend fun cacheAttachment(context: Context, session: UserSession, message: ChatMessage): File = withContext(Dispatchers.IO) {
+        val path = message.attachmentPath ?: throw IllegalStateException("Нет файла")
+        val encodedPath = path.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8") }
+        val conn = (URL("$SUPABASE_URL/storage/v1/object/authenticated/glistogram-media/$encodedPath").openConnection() as HttpURLConnection)
+        try {
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 15000
+            conn.readTimeout = 60000
+            conn.setRequestProperty("apikey", SUPABASE_KEY)
+            conn.setRequestProperty("Authorization", "Bearer ${session.accessToken}")
+            val code = conn.responseCode
+            if (code !in 200..299) throw IllegalStateException("Не удалось получить аудио ($code)")
+            val file = File(context.cacheDir, "voice_play_${message.id}.m4a")
+            conn.inputStream.use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+            file
+        } finally { conn.disconnect() }
+    }
+
     fun downloadAttachment(context: Context, session: UserSession, message: ChatMessage) {
         val path = message.attachmentPath ?: return
         val encodedPath = path.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8") }
@@ -926,6 +944,8 @@ private fun ChatScreen(
     availableConversations: List<MessengerConversation> = emptyList(), onSendVoice: (Uri) -> Unit = {}
 ) {
     var recording by remember { mutableStateOf(false) }
+    var audioPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var playingVoiceId by remember { mutableStateOf<String?>(null) }
     var recordingError by remember { mutableStateOf("") }
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var recordingFile by remember { mutableStateOf<File?>(null) }
@@ -956,7 +976,10 @@ private fun ChatScreen(
         if (granted) startRecording() else recordingError = "Разрешите доступ к микрофону для записи голосового сообщения"
     }
     DisposableEffect(Unit) {
-        onDispose { recorder?.let { runCatching { it.stop() }; runCatching { it.release() } } }
+        onDispose {
+            recorder?.let { runCatching { it.stop() }; runCatching { it.release() } }
+            audioPlayer?.let { runCatching { it.stop() }; runCatching { it.release() } }
+        }
     }
     var showInvite by remember { mutableStateOf(false) }
     var showMembers by remember { mutableStateOf(false) }
@@ -1064,7 +1087,31 @@ private fun ChatScreen(
                             if (!mine) Text(item.authorName, color = Blue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             if (item.forwardedFromName != null) Text("Переслано от ${item.forwardedFromName}", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             if (item.replyTo != null) Text("Ответ на сообщение", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                            if (item.attachmentPath != null) Text("↓  ${item.content}", color = Blue, fontSize = 14.sp, modifier = Modifier.clickable { onDownload(item) }.padding(vertical = 3.dp))
+                            if (item.attachmentPath != null && item.messageType == "voice") {
+                                TextButton(onClick = {
+                                    if (playingVoiceId == item.id) {
+                                        audioPlayer?.let { runCatching { it.pause() } }
+                                        playingVoiceId = null
+                                    } else {
+                                        inviteScope.launch {
+                                            try {
+                                                audioPlayer?.let { runCatching { it.stop() }; runCatching { it.release() } }
+                                                val file = Backend.cacheAttachment(context, session, item)
+                                                val player = MediaPlayer()
+                                                player.setDataSource(file.absolutePath)
+                                                player.setOnCompletionListener { playingVoiceId = null; it.release(); audioPlayer = null }
+                                                player.prepare()
+                                                player.start()
+                                                audioPlayer = player
+                                                playingVoiceId = item.id
+                                            } catch (e: Exception) {
+                                                recordingError = e.message ?: "Не удалось воспроизвести голосовое"
+                                                playingVoiceId = null
+                                            }
+                                        }
+                                    }
+                                }) { Text(if (playingVoiceId == item.id) "Ⅱ  Пауза" else "▶  Голосовое сообщение") }
+                            } else if (item.attachmentPath != null) Text("↓  ${item.content}", color = Blue, fontSize = 14.sp, modifier = Modifier.clickable { onDownload(item) }.padding(vertical = 3.dp))
                             else Text(item.content, color = Ink, fontSize = 15.sp)
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End, modifier = Modifier.align(Alignment.End)) {
                                 if (item.editedAt != null) Text("изм. ", color = Muted, fontSize = 9.sp)
