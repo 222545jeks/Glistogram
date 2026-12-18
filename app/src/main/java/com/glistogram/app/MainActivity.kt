@@ -1,5 +1,6 @@
 package com.glistogram.app
 
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -13,17 +14,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.AttachFile
-import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Send
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -31,300 +23,256 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 
-private val TgBlue = Color(0xFF229ED9)
-private val Page = Color(0xFFF4F7FA)
+private const val SUPABASE_URL = "https://gajunzjnskhlyltoevhj.supabase.co"
+private const val SUPABASE_KEY = "sb_publishable_sEqwpmd8TkiOHlH_sHZZhA_ATgPJJk2"
+private val Blue = Color(0xFF229ED9)
+private val Bg = Color(0xFFF1F5F8)
 private val Ink = Color(0xFF17212B)
-private val Muted = Color(0xFF8796A5)
-private val Green = Color(0xFF4FAE73)
+private val Muted = Color(0xFF81909D)
 
-private data class ChatPreview(val title: String, val preview: String, val time: String, val avatar: String, val unread: Int = 0, val online: Boolean = false)
+data class UserSession(val accessToken: String, val refreshToken: String, val userId: String, val email: String, val displayName: String)
+data class ChatMessage(val id: String, val authorId: String, val authorName: String, val content: String, val createdAt: String)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { GlistogramApp() }
+        setContent { GlistogramApp(this) }
     }
 }
 
+private object Backend {
+    private fun request(path: String, method: String = "GET", token: String? = null, body: JSONObject? = null, prefer: String? = null): String {
+        val conn = (URL("$SUPABASE_URL$path").openConnection() as HttpURLConnection)
+        try {
+            conn.requestMethod = method
+            conn.connectTimeout = 15000
+            conn.readTimeout = 15000
+            conn.setRequestProperty("apikey", SUPABASE_KEY)
+            conn.setRequestProperty("Authorization", "Bearer ${token ?: SUPABASE_KEY}")
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("Accept", "application/json")
+            if (prefer != null) conn.setRequestProperty("Prefer", prefer)
+            if (body != null) {
+                conn.doOutput = true
+                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val result = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            if (code !in 200..299) {
+                val message = try { JSONObject(result).optString("msg", JSONObject(result).optString("message", result)) } catch (_: Exception) { result }
+                throw IllegalStateException(if (message.isBlank()) "Ошибка сервера ($code)" else message)
+            }
+            return result
+        } finally { conn.disconnect() }
+    }
+
+    suspend fun signIn(context: Context, email: String, password: String, displayName: String): UserSession = withContext(Dispatchers.IO) {
+        val json = JSONObject().put("email", email.trim()).put("password", password)
+        val data = JSONObject(request("/auth/v1/token?grant_type=password", "POST", body = json))
+        val user = data.getJSONObject("user")
+        UserSession(data.getString("access_token"), data.optString("refresh_token"), user.getString("id"), email.trim(), displayName.ifBlank { email.substringBefore("@") })
+            .also { save(context, it) }
+    }
+
+    suspend fun signUp(context: Context, email: String, password: String, displayName: String): UserSession? = withContext(Dispatchers.IO) {
+        val json = JSONObject().put("email", email.trim()).put("password", password)
+        val data = JSONObject(request("/auth/v1/signup", "POST", body = json))
+        val token = data.optString("access_token")
+        val user = data.optJSONObject("user") ?: data
+        if (token.isBlank() || user.optString("id").isBlank()) return@withContext null
+        UserSession(token, data.optString("refresh_token"), user.getString("id"), email.trim(), displayName.trim().ifBlank { email.substringBefore("@") })
+            .also { save(context, it) }
+    }
+
+    suspend fun loadMessages(session: UserSession): List<ChatMessage> = withContext(Dispatchers.IO) {
+        val raw = request("/rest/v1/glistogram_messages?select=id,author_id,author_name,content,created_at&order=created_at.asc&limit=100", token = session.accessToken)
+        val array = JSONArray(raw)
+        (0 until array.length()).map { i ->
+            val item = array.getJSONObject(i)
+            ChatMessage(item.getString("id"), item.getString("author_id"), item.optString("author_name", "Пользователь"), item.getString("content"), item.optString("created_at"))
+        }
+    }
+
+    suspend fun sendMessage(session: UserSession, content: String) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("author_id", session.userId).put("author_name", session.displayName.take(40)).put("content", content.take(4000))
+        request("/rest/v1/glistogram_messages", "POST", session.accessToken, body, "return=minimal")
+    }
+
+    fun save(context: Context, session: UserSession) {
+        context.getSharedPreferences("glistogram_session", Context.MODE_PRIVATE).edit()
+            .putString("access", session.accessToken).putString("refresh", session.refreshToken)
+            .putString("id", session.userId).putString("email", session.email).putString("name", session.displayName).apply()
+    }
+    fun restore(context: Context): UserSession? {
+        val p = context.getSharedPreferences("glistogram_session", Context.MODE_PRIVATE)
+        val access = p.getString("access", null) ?: return null
+        val id = p.getString("id", null) ?: return null
+        return UserSession(access, p.getString("refresh", "") ?: "", id, p.getString("email", "") ?: "", p.getString("name", "Пользователь") ?: "Пользователь")
+    }
+    fun clear(context: Context) { context.getSharedPreferences("glistogram_session", Context.MODE_PRIVATE).edit().clear().apply() }
+}
+
 @Composable
-fun GlistogramApp() {
-    var page by remember { mutableStateOf("chats") }
-    var selected by remember { mutableStateOf("Избранное") }
-    var search by remember { mutableStateOf("") }
+fun GlistogramApp(context: Context) {
+    var session by remember { mutableStateOf(Backend.restore(context)) }
+    var authTab by remember { mutableStateOf(false) }
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var displayName by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
-    val previews = remember {
-        listOf(
-            ChatPreview("Избранное", "Здесь будут ваши сохранённые сообщения", "сейчас", "★", online = true),
-            ChatPreview("Команда Глистограм", "Добро пожаловать в Глистограм!", "12:42", "G", 2, true),
-            ChatPreview("Новости", "Обновления и важные объявления", "Вчера", "◉", 1),
-            ChatPreview("Общий чат", "Общайтесь с другими участниками", "Пн", "群")
-        )
-    }
-    val localMessages = remember { mutableStateMapOf<String, MutableList<String>>() }
-    val currentMessages = localMessages.getOrPut(selected) {
-        mutableStateListOf("Добро пожаловать в Глистограм!", "Это демонстрационный чат. Скоро здесь появится синхронизация между устройствами.")
-    }
+    var error by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var messages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
+    val scope = rememberCoroutineScope()
 
-    MaterialTheme(colorScheme = lightColorScheme(primary = TgBlue, background = Page, surface = Color.White)) {
-        when (page) {
-            "chat" -> ChatScreen(
-                title = selected,
-                messages = currentMessages,
-                value = message,
-                onValueChange = { message = it },
-                onBack = { page = "chats" },
-                onSend = {
-                    if (message.isNotBlank()) {
-                        currentMessages.add(message.trim())
-                        message = ""
+    MaterialTheme(colorScheme = lightColorScheme(primary = Blue, background = Bg, surface = Color.White)) {
+        if (session == null) {
+            AuthScreen(authTab, { authTab = it }, email, { email = it }, password, { password = it }, displayName, { displayName = it }, error, busy) {
+                scope.launch {
+                    busy = true; error = ""
+                    try {
+                        val result = if (authTab) Backend.signUp(context, email, password, displayName) else Backend.signIn(context, email, password, displayName)
+                        if (result != null) { session = result; messages = Backend.loadMessages(result) }
+                        else error = "Аккаунт создан. Подтверди адрес электронной почты, затем войди."
+                    } catch (e: Exception) { error = e.message ?: "Не удалось выполнить запрос" }
+                    busy = false
+                }
+            }
+        } else {
+            LaunchedEffect(session?.userId) {
+                val active = session ?: return@LaunchedEffect
+                while (true) {
+                    try { messages = Backend.loadMessages(active); error = "" }
+                    catch (e: Exception) { error = e.message ?: "Нет связи с сервером" }
+                    delay(5000)
+                }
+            }
+            ChatScreen(session!!, messages, message, { message = it }, error, {
+                val active = session ?: return@ChatScreen
+                val text = message.trim()
+                if (text.isNotEmpty() && !busy) {
+                    scope.launch {
+                        busy = true
+                        try { Backend.sendMessage(active, text); message = ""; messages = Backend.loadMessages(active); error = "" }
+                        catch (e: Exception) { error = e.message ?: "Не удалось отправить сообщение" }
+                        busy = false
                     }
                 }
-            )
-            "settings" -> SettingsScreen(onBack = { page = "chats" })
-            "profile" -> ProfileScreen(onBack = { page = "chats" })
-            else -> ChatsScreen(
-                search = search,
-                onSearch = { search = it },
-                chats = previews.filter { it.title.contains(search, ignoreCase = true) },
-                onOpen = { selected = it; page = "chat" },
-                onSettings = { page = "settings" },
-                onProfile = { page = "profile" }
-            )
+            }, {
+                Backend.clear(context); session = null; messages = emptyList()
+            }, busy)
         }
     }
 }
 
 @Composable
-private fun ChatsScreen(
-    search: String,
-    onSearch: (String) -> Unit,
-    chats: List<ChatPreview>,
-    onOpen: (String) -> Unit,
-    onSettings: () -> Unit,
-    onProfile: () -> Unit
-) {
-    Scaffold(
-        containerColor = Page,
-        topBar = {
-            Column {
-                Row(
-                    Modifier.fillMaxWidth().background(TgBlue).statusBarsPadding().padding(horizontal = 18.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(Modifier.size(40.dp).clip(CircleShape).background(Color.White.copy(alpha = .18f)), contentAlignment = Alignment.Center) {
-                        Text("G", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 23.sp)
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("Глистограм", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                        Text("мессенджер", color = Color.White.copy(alpha = .82f), fontSize = 12.sp)
-                    }
-                    IconButton(onClick = onProfile) { Icon(Icons.Default.Person, null, tint = Color.White) }
-                    IconButton(onClick = onSettings) { Icon(Icons.Default.MoreVert, null, tint = Color.White) }
-                }
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)
-                        .clip(RoundedCornerShape(14.dp)).background(Color.White).padding(horizontal = 13.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Default.Search, null, tint = Muted)
-                    Spacer(Modifier.width(9.dp))
-                    BasicTextField(
-                        value = search, onValueChange = onSearch, singleLine = true,
-                        modifier = Modifier.weight(1f),
-                        decorationBox = { inner ->
-                            if (search.isEmpty()) Text("Поиск чатов", color = Muted, fontSize = 15.sp)
-                            inner()
-                        }
-                    )
-                }
-            }
-        },
-        bottomBar = {
-            Row(Modifier.fillMaxWidth().background(Color.White).navigationBarsPadding().padding(vertical = 7.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                BottomItem("Чаты", "●", true, {})
-                BottomItem("Контакты", "♙", false, onProfile)
-                BottomItem("Настройки", "⚙", false, onSettings)
-            }
-        },
-        floatingActionButton = {
-            FloatingActionButton(onClick = onProfile, containerColor = TgBlue, contentColor = Color.White, shape = CircleShape) {
-                Icon(Icons.Default.Edit, contentDescription = "Новое сообщение")
-            }
+private fun AuthScreen(register: Boolean, onTab: (Boolean) -> Unit, email: String, onEmail: (String) -> Unit,
+                       password: String, onPassword: (String) -> Unit, name: String, onName: (String) -> Unit,
+                       error: String, busy: Boolean, onSubmit: () -> Unit) {
+    Column(Modifier.fillMaxSize().background(Bg).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        Box(Modifier.size(76.dp).clip(CircleShape).background(Blue), contentAlignment = Alignment.Center) {
+            Text("G", color = Color.White, fontSize = 42.sp, fontWeight = FontWeight.Bold)
         }
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Все чаты", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.weight(1f))
-                Text("${chats.size} чата", color = Muted, fontSize = 12.sp)
-            }
-            LazyColumn(contentPadding = PaddingValues(bottom = 82.dp)) {
-                items(chats) { chat ->
-                    ChatRow(chat = chat, onClick = { onOpen(chat.title) })
-                }
-                if (chats.isEmpty()) item {
-                    Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
-                        Text("Ничего не найдено", color = Muted)
-                    }
+        Spacer(Modifier.height(15.dp))
+        Text("Глистограм", color = Ink, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+        Text("Общайтесь без границ", color = Muted, fontSize = 14.sp)
+        Spacer(Modifier.height(28.dp))
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White).padding(4.dp)) {
+            listOf(false to "Вход", true to "Регистрация").forEach { (value, label) ->
+                Box(Modifier.weight(1f).clip(RoundedCornerShape(11.dp)).background(if (register == value) Blue else Color.White).clickable { onTab(value) }.padding(12.dp), contentAlignment = Alignment.Center) {
+                    Text(label, color = if (register == value) Color.White else Muted, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
+        Spacer(Modifier.height(15.dp))
+        if (register) AuthField(name, onName, "Как вас называть")
+        AuthField(email, onEmail, "Электронная почта")
+        AuthField(password, onPassword, "Пароль", true)
+        if (error.isNotBlank()) Text(error, color = Color(0xFFB3261E), fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
+        Button(onClick = onSubmit, enabled = !busy && email.contains("@") && password.length >= 8 && (!register || name.isNotBlank()),
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp).height(50.dp), shape = RoundedCornerShape(14.dp)) {
+            Text(if (busy) "Подождите…" else if (register) "Создать аккаунт" else "Войти")
+        }
+        Spacer(Modifier.height(12.dp))
+        Text("Пароль должен содержать не менее 8 символов.", color = Muted, fontSize = 11.sp)
     }
 }
 
 @Composable
-private fun ChatRow(chat: ChatPreview, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().background(Color.White).clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(Modifier.size(54.dp).clip(CircleShape).background(if (chat.title == "Избранное") Color(0xFF7B91D8) else TgBlue), contentAlignment = Alignment.Center) {
-            Text(chat.avatar, color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
-        }
-        Spacer(Modifier.width(13.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(chat.title, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(chat.time, color = Muted, fontSize = 11.sp)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(chat.preview, color = Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                if (chat.unread > 0) {
-                    Spacer(Modifier.width(8.dp))
-                    Box(Modifier.clip(CircleShape).background(Green).padding(horizontal = 7.dp, vertical = 3.dp)) {
-                        Text(chat.unread.toString(), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
-    }
-    HorizontalDivider(color = Color(0xFFF0F2F4), thickness = .7.dp, modifier = Modifier.padding(start = 83.dp))
+private fun AuthField(value: String, onValue: (String) -> Unit, hint: String, secret: Boolean = false) {
+    OutlinedTextField(value, onValue, modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp), label = { Text(hint) },
+        singleLine = true, visualTransformation = if (secret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+        shape = RoundedCornerShape(13.dp))
 }
 
 @Composable
-private fun BottomItem(label: String, glyph: String, selected: Boolean, onClick: () -> Unit) {
-    Column(Modifier.clickable(onClick = onClick).padding(horizontal = 17.dp, vertical = 3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(glyph, color = if (selected) TgBlue else Muted, fontSize = 21.sp)
-        Text(label, color = if (selected) TgBlue else Muted, fontSize = 10.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
-    }
-}
-
-@Composable
-private fun ChatScreen(
-    title: String,
-    messages: List<String>,
-    value: String,
-    onValueChange: (String) -> Unit,
-    onBack: () -> Unit,
-    onSend: () -> Unit
-) {
+private fun ChatScreen(session: UserSession, messages: List<ChatMessage>, value: String, onValue: (String) -> Unit,
+                       error: String, onSend: () -> Unit, onLogout: () -> Unit, busy: Boolean) {
     Scaffold(
         containerColor = Color(0xFFE7EEF3),
         topBar = {
-            Row(Modifier.fillMaxWidth().background(TgBlue).statusBarsPadding().padding(horizontal = 5.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, null, tint = Color.White) }
-                Box(Modifier.size(39.dp).clip(CircleShape).background(Color.White.copy(alpha = .2f)), contentAlignment = Alignment.Center) {
-                    Text(title.take(1), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+            Row(Modifier.fillMaxWidth().background(Blue).statusBarsPadding().padding(horizontal = 15.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(42.dp).clip(CircleShape).background(Color.White.copy(alpha = .2f)), contentAlignment = Alignment.Center) {
+                    Text("G", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 23.sp)
                 }
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(11.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Глистограм", color = Color.White.copy(alpha = .8f), fontSize = 11.sp)
+                    Text("Глистограм", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    Text("Общий чат · ${session.displayName}", color = Color.White.copy(alpha = .85f), fontSize = 11.sp)
                 }
-                IconButton(onClick = {}) { Icon(Icons.Default.Call, null, tint = Color.White) }
-                IconButton(onClick = {}) { Icon(Icons.Default.MoreVert, null, tint = Color.White) }
+                IconButton(onClick = onLogout) { Icon(Icons.Default.Logout, null, tint = Color.White) }
             }
         },
         bottomBar = {
             Row(Modifier.fillMaxWidth().background(Color.White).navigationBarsPadding().padding(horizontal = 9.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = {}) { Icon(Icons.Default.AttachFile, null, tint = Muted) }
-                Box(Modifier.weight(1f).clip(RoundedCornerShape(23.dp)).background(Page).padding(horizontal = 15.dp, vertical = 12.dp)) {
-                    BasicTextField(value = value, onValueChange = onValueChange, modifier = Modifier.fillMaxWidth(), decorationBox = { inner ->
-                        if (value.isEmpty()) Text("Сообщение", color = Muted, fontSize = 15.sp)
+                Box(Modifier.weight(1f).clip(RoundedCornerShape(23.dp)).background(Bg).padding(horizontal = 15.dp, vertical = 13.dp)) {
+                    BasicTextField(value, onValue, modifier = Modifier.fillMaxWidth(), decorationBox = { inner ->
+                        if (value.isEmpty()) Text("Сообщение", color = Muted)
                         inner()
                     })
                 }
-                Spacer(Modifier.width(7.dp))
-                IconButton(onClick = onSend, modifier = Modifier.size(45.dp).clip(CircleShape).background(TgBlue)) {
+                Spacer(Modifier.width(8.dp))
+                IconButton(onClick = onSend, enabled = !busy && value.isNotBlank(), modifier = Modifier.size(46.dp).clip(CircleShape).background(Blue)) {
                     Icon(Icons.Default.Send, null, tint = Color.White)
                 }
             }
         }
     ) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            item {
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Text("Сегодня", Modifier.clip(CircleShape).background(Color(0xFFD4E3ED)).padding(horizontal = 12.dp, vertical = 5.dp), color = Color(0xFF526777), fontSize = 11.sp)
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            if (error.isNotBlank()) Text(error, Modifier.fillMaxWidth().background(Color(0xFFFFE8E6)).padding(8.dp), color = Color(0xFF9B1C13), fontSize = 12.sp)
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Text("Сообщения синхронизируются через интернет", Modifier.clip(CircleShape).background(Color(0xFFD4E3ED)).padding(horizontal = 12.dp, vertical = 6.dp), color = Color(0xFF526777), fontSize = 10.sp)
+                    }
                 }
-            }
-            items(messages) { text ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    Column(Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp)).background(Color(0xFFE0FFC9)).padding(horizontal = 12.dp, vertical = 9.dp)) {
-                        Text(text, color = Ink, fontSize = 15.sp)
-                        Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-                            Text("сейчас", color = Color(0xFF6D8B68), fontSize = 10.sp)
-                            Spacer(Modifier.width(3.dp))
-                            Icon(Icons.Default.Check, null, tint = TgBlue, modifier = Modifier.size(13.dp))
+                items(messages, key = { it.id }) { item ->
+                    val mine = item.authorId == session.userId
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
+                        Column(Modifier.widthIn(max = 310.dp).clip(RoundedCornerShape(15.dp, 15.dp, if (mine) 4.dp else 15.dp, if (mine) 15.dp else 4.dp))
+                            .background(if (mine) Color(0xFFDDF7C8) else Color.White).padding(horizontal = 12.dp, vertical = 9.dp)) {
+                            if (!mine) Text(item.authorName, color = Blue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(item.content, color = Ink, fontSize = 15.sp)
+                            Text(item.createdAt.replace("T", " ").take(16), Modifier.align(Alignment.End), color = Muted, fontSize = 9.sp)
                         }
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun SettingsScreen(onBack: () -> Unit) {
-    Scaffold(containerColor = Page, topBar = { SimpleTopBar("Настройки", onBack) }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SettingRow("Уведомления", "Настройка оповещений", "♢")
-            SettingRow("Конфиденциальность", "Безопасность аккаунта", "▣")
-            SettingRow("Оформление", "Тема и внешний вид", "◐")
-            SettingRow("Данные и память", "Хранение и использование данных", "▤")
-            SettingRow("Помощь", "Поддержка Глистограма", "?")
-            Text("Глистограм · ранняя версия", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 12.dp))
-        }
-    }
-}
-
-@Composable
-private fun ProfileScreen(onBack: () -> Unit) {
-    Scaffold(containerColor = Page, topBar = { SimpleTopBar("Профиль", onBack) }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Spacer(Modifier.height(20.dp))
-            Box(Modifier.size(92.dp).clip(CircleShape).background(TgBlue), contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.Person, null, tint = Color.White, modifier = Modifier.size(52.dp))
-            }
-            Spacer(Modifier.height(14.dp))
-            Text("Мой профиль", color = Ink, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-            Text("Настройка профиля появится после подключения регистрации", color = Muted, fontSize = 13.sp)
-        }
-    }
-}
-
-@Composable
-private fun SimpleTopBar(title: String, onBack: () -> Unit) {
-    Row(Modifier.fillMaxWidth().background(TgBlue).statusBarsPadding().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, null, tint = Color.White) }
-        Text(title, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-    }
-}
-
-@Composable
-private fun SettingRow(title: String, subtitle: String, glyph: String) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp)).background(Color.White).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(38.dp).clip(CircleShape).background(Color(0xFFE6F4FB)), contentAlignment = Alignment.Center) {
-            Text(glyph, color = TgBlue, fontSize = 19.sp)
-        }
-        Spacer(Modifier.width(13.dp))
-        Column {
-            Text(title, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-            Text(subtitle, color = Muted, fontSize = 12.sp)
         }
     }
 }
