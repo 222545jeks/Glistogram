@@ -195,7 +195,7 @@ private object Backend {
     }
 
     suspend fun editConversationMessage(session: UserSession, messageId: String, content: String) = withContext(Dispatchers.IO) {
-        val body = JSONObject().put("body", content.take(4000)).put("edited_at", java.time.Instant.now().toString())
+        val body = JSONObject().put("body", content.take(4000))
         request("/rest/v1/glistogram_chat_messages?id=eq.$messageId&sender_id=eq.${session.userId}", "PATCH", session.accessToken, body, "return=minimal")
     }
 
