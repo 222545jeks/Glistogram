@@ -416,7 +416,15 @@ fun GlistogramApp(context: Context) {
 
     LaunchedEffect(session?.userId) {
         var active = session ?: return@LaunchedEffect
-        try { ownProfile = Backend.loadMyProfile(active) } catch (_: Exception) { }
+        try {
+            val loadedProfile = Backend.loadMyProfile(active)
+            ownProfile = loadedProfile
+            if (loadedProfile != null && loadedProfile.displayName != active.displayName) {
+                active = active.copy(displayName = loadedProfile.displayName)
+                session = active
+                Backend.save(context, active)
+            }
+        } catch (_: Exception) { }
 
         while (true) {
             try {
@@ -728,7 +736,7 @@ private fun HomeScreen(
                     }
                 }
                 else -> {
-                    Column(Modifier.fillMaxSize().padding(padding).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(54.dp).clip(CircleShape).background(Color(0xFFDCEAF4)), contentAlignment = Alignment.Center) {
                                 Text(session.displayName.take(1).uppercase(), color = Blue, fontSize = 23.sp, fontWeight = FontWeight.Bold)
