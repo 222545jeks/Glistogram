@@ -24,7 +24,7 @@ create policy "users read own glistogram messages"
 drop policy if exists "users insert own glistogram messages" on public.glistogram_messages;
 create policy "users insert own glistogram messages"
   on public.glistogram_messages for insert
-  to authenticated with check (auth.uid() = author_id);
+  to authenticated with check ((select auth.uid()) = author_id);
 
 -- Не разрешаем клиентам изменять или удалять чужие сообщения.
 revoke all on public.glistogram_messages from anon;
