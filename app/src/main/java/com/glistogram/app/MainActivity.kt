@@ -53,7 +53,7 @@ private val Bg = Color(0xFFF1F5F8)
 private val Ink = Color(0xFF17212B)
 private val Muted = Color(0xFF81909D)
 
-data class UserSession(val accessToken: String, val refreshToken: String, val userId: String, val email: String, val displayName: String)
+data class UserSession(val accessToken: String, val refreshToken: String, val userId: String, val email: String, val displayName: String, val expiresAt: Long = 0L)
 data class ChatMessage(val id: String, val authorId: String, val authorName: String, val content: String, val createdAt: String, val replyTo: String? = null, val editedAt: String? = null)
 data class MessengerConversation(val id: String, val kind: String, val title: String, val description: String)
 data class PublicProfile(val userId: String, val username: String?, val displayName: String, val bio: String)
@@ -104,8 +104,25 @@ private object Backend {
         val user = data.getJSONObject("user")
         val metadata = user.optJSONObject("user_metadata")
         val resolvedName = displayName.trim().ifBlank { metadata?.optString("display_name")?.takeIf { it.isNotBlank() } ?: email.substringBefore("@") }
-        UserSession(data.getString("access_token"), data.optString("refresh_token"), user.getString("id"), email.trim(), resolvedName)
+        UserSession(data.getString("access_token"), data.optString("refresh_token"), user.getString("id"), email.trim(), resolvedName, data.optLong("expires_at", System.currentTimeMillis() / 1000 + data.optLong("expires_in", 3600)))
             .also { save(context, it) }
+    }
+
+    suspend fun refreshSession(context: Context, session: UserSession): UserSession = withContext(Dispatchers.IO) {
+        if (session.refreshToken.isBlank()) throw IllegalStateException("Сессия истекла. Войдите снова.")
+        val body = JSONObject().put("refresh_token", session.refreshToken)
+        val data = JSONObject(request("/auth/v1/token?grant_type=refresh_token", "POST", body = body))
+        val user = data.optJSONObject("user")
+        val refreshed = UserSession(
+            data.getString("access_token"),
+            data.optString("refresh_token", session.refreshToken),
+            user?.optString("id")?.takeIf { it.isNotBlank() } ?: session.userId,
+            session.email,
+            session.displayName,
+            data.optLong("expires_at", System.currentTimeMillis() / 1000 + data.optLong("expires_in", 3600))
+        )
+        save(context, refreshed)
+        refreshed
     }
 
     suspend fun loadMessages(session: UserSession): List<ChatMessage> = withContext(Dispatchers.IO) {
@@ -226,7 +243,7 @@ private object Backend {
             .put("refresh", session.refreshToken)
             .put("id", session.userId)
             .put("email", session.email)
-            .put("name", session.displayName)
+            .put("name", session.displayName)\n            .put("expires_at", session.expiresAt)
         context.getSharedPreferences("glistogram_session", Context.MODE_PRIVATE).edit().clear()
             .putString("encrypted_session", encryptSession(data.toString())).apply()
     }
@@ -243,7 +260,7 @@ private object Backend {
             val data = JSONObject(decryptSession(encrypted))
             UserSession(
                 data.getString("access"), data.optString("refresh"), data.getString("id"),
-                data.optString("email"), data.optString("name", "Пользователь")
+                data.optString("email"), data.optString("name", "Пользователь"), data.optLong("expires_at", 0L)
             )
         } catch (_: Exception) {
             clear(context)
@@ -278,13 +295,21 @@ fun GlistogramApp(context: Context) {
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(session?.userId) {
-        val active = session ?: return@LaunchedEffect
+        var active = session ?: return@LaunchedEffect
         while (true) {
             try {
+                if (active.expiresAt > 0L && active.expiresAt - System.currentTimeMillis() / 1000 < 120L) {
+                    active = Backend.refreshSession(context, active)
+                    session = active
+                }
                 conversations = Backend.loadConversations(active)
                 error = ""
             } catch (e: Exception) {
-                error = e.message ?: "Не удалось загрузить список чатов"
+                error = e.message ?: "Не удалось обновить данные"
+                if (active.expiresAt > 0L && active.expiresAt < System.currentTimeMillis() / 1000) {
+                    Backend.clear(context)
+                    session = null
+                }
             }
             delay(8000)
         }
