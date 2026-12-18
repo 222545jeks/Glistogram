@@ -49,20 +49,69 @@ create index if not exists glistogram_chat_messages_conversation_time_idx
   on public.glistogram_chat_messages(conversation_id, created_at desc);
 create index if not exists glistogram_participants_user_idx
   on public.glistogram_participants(user_id, joined_at desc);
+create index if not exists glistogram_profiles_display_name_idx
+  on public.glistogram_profiles (lower(display_name));
+
+-- Automatically create a public profile when a Supabase Auth user registers.
+create or replace function public.glistogram_handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $
+begin
+  insert into public.glistogram_profiles(user_id, display_name)
+  values (
+    new.id,
+    left(coalesce(nullif(trim(new.raw_user_meta_data->>'display_name'), ''), nullif(split_part(coalesce(new.email, ''), '@', 1), ''), 'Пользователь'), 64)
+  )
+  on conflict (user_id) do nothing;
+  return new;
+end;
+$;
+
+drop trigger if exists glistogram_on_auth_user_created on auth.users;
+create trigger glistogram_on_auth_user_created
+  after insert on auth.users
+  for each row execute procedure public.glistogram_handle_new_user();
+
+-- Backfill profiles for accounts that existed before this migration.
+insert into public.glistogram_profiles(user_id, display_name)
+select u.id,
+  left(coalesce(nullif(trim(u.raw_user_meta_data->>'display_name'), ''), nullif(split_part(coalesce(u.email, ''), '@', 1), ''), 'Пользователь'), 64)
+from auth.users u
+on conflict (user_id) do nothing;
 
 -- SECURITY DEFINER helper prevents recursive RLS evaluation on participants.
 create or replace function public.glistogram_is_member(target_conversation uuid)
 returns boolean
 language sql stable security definer
 set search_path = public
-as $$
+as $
   select exists (
     select 1 from public.glistogram_participants p
     where p.conversation_id = target_conversation and p.user_id = auth.uid()
   );
-$$;
+$;
+
+create or replace function public.glistogram_can_send_message(target_conversation uuid)
+returns boolean
+language sql stable security definer
+set search_path = public
+as $
+  select exists (
+    select 1
+    from public.glistogram_participants p
+    join public.glistogram_conversations c on c.id = p.conversation_id
+    where p.conversation_id = target_conversation
+      and p.user_id = auth.uid()
+      and (c.kind <> 'channel' or p.role in ('owner', 'admin'))
+  );
+$;
 revoke all on function public.glistogram_is_member(uuid) from public;
+revoke all on function public.glistogram_can_send_message(uuid) from public;
 grant execute on function public.glistogram_is_member(uuid) to authenticated;
+grant execute on function public.glistogram_can_send_message(uuid) to authenticated;
 
 alter table public.glistogram_profiles enable row level security;
 alter table public.glistogram_conversations enable row level security;
@@ -101,11 +150,12 @@ create policy "members read chat messages" on public.glistogram_chat_messages
 drop policy if exists "members send own chat messages" on public.glistogram_chat_messages;
 create policy "members send own chat messages" on public.glistogram_chat_messages
   for insert to authenticated with check (
-    sender_id = auth.uid() and public.glistogram_is_member(conversation_id)
+    sender_id = auth.uid() and public.glistogram_can_send_message(conversation_id)
   );
 drop policy if exists "senders edit own chat messages" on public.glistogram_chat_messages;
 create policy "senders edit own chat messages" on public.glistogram_chat_messages
-  for update to authenticated using (sender_id = auth.uid()) with check (sender_id = auth.uid());
+  for update to authenticated using (sender_id = auth.uid() and public.glistogram_is_member(conversation_id))
+  with check (sender_id = auth.uid() and public.glistogram_is_member(conversation_id));
 
 grant select, insert, update on public.glistogram_profiles to authenticated;
 grant select, insert on public.glistogram_conversations to authenticated;
