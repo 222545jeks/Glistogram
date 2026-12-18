@@ -39,7 +39,7 @@ import java.net.URLEncoder
 
 private const val SUPABASE_URL = "https://gajunzjnskhlyltoevhj.supabase.co"
 private const val SUPABASE_KEY = "sb_publishable_sEqwpmd8TkiOHlH_sHZZhA_ATgPJJk2"
-private val Blue = Color(0xFF229ED9)
+private val Blue = Color(0xFF527DA3)
 private val Bg = Color(0xFFF1F5F8)
 private val Ink = Color(0xFF17212B)
 private val Muted = Color(0xFF81909D)
@@ -243,7 +243,7 @@ private fun AuthField(value: String, onValue: (String) -> Unit, hint: String, se
 private fun ChatScreen(session: UserSession, messages: List<ChatMessage>, value: String, onValue: (String) -> Unit,
                        error: String, onSend: () -> Unit, onLogout: () -> Unit, busy: Boolean) {
     Scaffold(
-        containerColor = Color(0xFFE7EEF3),
+        containerColor = Color(0xFFE6EBEF),
         topBar = {
             Row(Modifier.fillMaxWidth().background(Blue).statusBarsPadding().padding(horizontal = 15.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(42.dp).clip(CircleShape).background(Color.White.copy(alpha = .2f)), contentAlignment = Alignment.Center) {
@@ -252,7 +252,7 @@ private fun ChatScreen(session: UserSession, messages: List<ChatMessage>, value:
                 Spacer(Modifier.width(11.dp))
                 Column(Modifier.weight(1f)) {
                     Text("Глистограм", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                    Text("Общий чат · ${session.displayName}", color = Color.White.copy(alpha = .85f), fontSize = 11.sp)
+                    Text("общий чат · ${session.displayName}", color = Color.White.copy(alpha = .85f), fontSize = 11.sp)
                 }
                 IconButton(onClick = onLogout) { Icon(Icons.Default.Logout, null, tint = Color.White) }
             }
@@ -277,14 +277,14 @@ private fun ChatScreen(session: UserSession, messages: List<ChatMessage>, value:
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Text("Сообщения синхронизируются через интернет", Modifier.clip(CircleShape).background(Color(0xFFD4E3ED)).padding(horizontal = 12.dp, vertical = 6.dp), color = Color(0xFF526777), fontSize = 10.sp)
+                        Text("Сообщения синхронизируются через интернет", Modifier.clip(CircleShape).background(Color(0xFFD5E0E7)).padding(horizontal = 12.dp, vertical = 6.dp), color = Color(0xFF526777), fontSize = 10.sp)
                     }
                 }
                 items(messages, key = { it.id }) { item ->
                     val mine = item.authorId == session.userId
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
                         Column(Modifier.widthIn(max = 310.dp).clip(RoundedCornerShape(15.dp, 15.dp, if (mine) 4.dp else 15.dp, if (mine) 15.dp else 4.dp))
-                            .background(if (mine) Color(0xFFDDF7C8) else Color.White).padding(horizontal = 12.dp, vertical = 9.dp)) {
+                            .background(if (mine) Color(0xFFEEFFDE) else Color.White).padding(horizontal = 12.dp, vertical = 9.dp)) {
                             if (!mine) Text(item.authorName, color = Blue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             Text(item.content, color = Ink, fontSize = 15.sp)
                             Text(item.createdAt.replace("T", " ").take(16), Modifier.align(Alignment.End), color = Muted, fontSize = 9.sp)
