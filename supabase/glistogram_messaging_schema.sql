@@ -83,8 +83,13 @@ select u.id,
 from auth.users u
 on conflict (user_id) do nothing;
 
+-- Keep RLS helper functions outside the exposed Data API schema.
+create schema if not exists private;
+revoke all on schema private from public;
+grant usage on schema private to authenticated;
+
 -- SECURITY DEFINER helper prevents recursive RLS evaluation on participants.
-create or replace function public.glistogram_is_member(target_conversation uuid)
+create or replace function private.glistogram_is_member(target_conversation uuid)
 returns boolean
 language sql stable security definer
 set search_path = public
@@ -95,7 +100,7 @@ as $$
   );
 $$;
 
-create or replace function public.glistogram_can_send_message(target_conversation uuid)
+create or replace function private.glistogram_can_send_message(target_conversation uuid)
 returns boolean
 language sql stable security definer
 set search_path = public
@@ -109,8 +114,8 @@ as $$
       and (c.kind <> 'channel' or p.role in ('owner', 'admin'))
   );
 $$;
-revoke all on function public.glistogram_is_member(uuid) from public;
-revoke all on function public.glistogram_can_send_message(uuid) from public;
+revoke all on function private.glistogram_is_member(uuid) from public;
+revoke all on function private.glistogram_can_send_message(uuid) from public;
 grant execute on function public.glistogram_is_member(uuid) to authenticated;
 grant execute on function public.glistogram_can_send_message(uuid) to authenticated;
 
