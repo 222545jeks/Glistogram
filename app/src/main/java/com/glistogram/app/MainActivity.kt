@@ -7,6 +7,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -200,7 +201,7 @@ private object Backend {
             val authorId = item.getString("sender_id")
             ChatMessage(item.getString("id"), authorId,
                 item.optJSONObject("glistogram_profiles")?.optString("display_name")?.takeIf { it.isNotBlank() } ?: if (authorId == session.userId) session.displayName else "Пользователь",
-                item.getString("body"), item.optString("created_at"), item.optString("reply_to").takeIf { it.isNotBlank() && it != "null" }, item.optString("edited_at").takeIf { it.isNotBlank() && it != "null" }))
+                item.getString("body"), item.optString("created_at"), item.optString("reply_to").takeIf { it.isNotBlank() && it != "null" }, item.optString("edited_at").takeIf { it.isNotBlank() && it != "null" })
         }
     }
 
