@@ -282,7 +282,7 @@ private object Backend {
             .setDescription("Загрузка из Глистограма")
             .setMimeType(mime)
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, message.content)
+            .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, message.content)
             .addRequestHeader("apikey", SUPABASE_KEY)
             .addRequestHeader("Authorization", "Bearer ${session.accessToken}")
         (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
@@ -742,7 +742,7 @@ private fun HomeScreen(
                         Text("Настройки профиля", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                         OutlinedTextField(value = profileName, onValueChange = { profileName = it.take(64) },
                             label = { Text("Имя") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(value = profileUsername, onValueChange = { profileUsername = it.filter { ch -> ch.isLetterOrDigit() || ch == '_' }.take(32) },
+                        OutlinedTextField(value = profileUsername, onValueChange = { profileUsername = it.filter { ch -> ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '_' }.take(32) },
                             label = { Text("Username") }, prefix = { Text("@") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(value = profileBio, onValueChange = { profileBio = it.take(160) },
                             label = { Text("О себе") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
