@@ -192,11 +192,50 @@ fun GlistogramApp(context: Context) {
     var message by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var messages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
     var homeTab by remember { mutableStateOf("Чаты") }
-    var openGeneralChat by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
+    var conversations by remember { mutableStateOf<List<MessengerConversation>>(emptyList()) }
+    var profiles by remember { mutableStateOf<List<PublicProfile>>(emptyList()) }
+    var selectedConversation by remember { mutableStateOf<MessengerConversation?>(null) }
+    var chatMessages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(session?.userId) {
+        val active = session ?: return@LaunchedEffect
+        while (true) {
+            try {
+                conversations = Backend.loadConversations(active)
+                error = ""
+            } catch (e: Exception) {
+                error = e.message ?: "Не удалось загрузить список чатов"
+            }
+            delay(8000)
+        }
+    }
+
+    LaunchedEffect(session?.userId, homeTab, search) {
+        val active = session ?: return@LaunchedEffect
+        if (homeTab == "Контакты") {
+            delay(350)
+            try { profiles = Backend.searchProfiles(active, search) }
+            catch (e: Exception) { error = e.message ?: "Не удалось найти пользователей" }
+        }
+    }
+
+    LaunchedEffect(session?.userId, selectedConversation?.id) {
+        val active = session ?: return@LaunchedEffect
+        val conversation = selectedConversation ?: return@LaunchedEffect
+        while (true) {
+            try {
+                chatMessages = Backend.loadConversationMessages(active, conversation.id)
+                error = ""
+            } catch (e: Exception) {
+                error = e.message ?: "Не удалось загрузить сообщения"
+            }
+            delay(3000)
+        }
+    }
+
     MaterialTheme(colorScheme = lightColorScheme(primary = Blue, background = Bg, surface = Color.White)) {
         if (session == null) {
             AuthScreen(authTab, { authTab = it; codeSent = false; code = ""; error = "" }, codeSent,
@@ -214,55 +253,107 @@ fun GlistogramApp(context: Context) {
                     scope.launch {
                         busy = true; error = ""
                         try {
-                            val result = Backend.verifyEmailCode(context, email, code, displayName)
-                            session = result; messages = Backend.loadMessages(result)
-                        } catch (e: Exception) { error = e.message ?: "Неверный код или срок его действия истёк" }
+                            session = Backend.verifyEmailCode(context, email, code, displayName)
+                            homeTab = "Чаты"
+                        } catch (e: Exception) {
+                            error = e.message ?: "Неверный код или срок его действия истёк"
+                        }
                         busy = false
                     }
                 })
-        } else {
-            LaunchedEffect(session?.userId) {
-                val active = session ?: return@LaunchedEffect
-                while (true) {
-                    try { messages = Backend.loadMessages(active); error = "" }
-                    catch (e: Exception) { error = e.message ?: "Нет связи с сервером" }
-                    delay(5000)
+        } else if (selectedConversation != null) {
+            val active = session!!
+            val conversation = selectedConversation!!
+            ChatScreen(active, chatMessages, message, { message = it }, error, {
+                val text = message.trim()
+                if (text.isNotEmpty() && !busy) scope.launch {
+                    busy = true
+                    try {
+                        Backend.sendConversationMessage(active, conversation.id, text)
+                        message = ""
+                        chatMessages = Backend.loadConversationMessages(active, conversation.id)
+                        error = ""
+                    } catch (e: Exception) {
+                        error = e.message ?: "Не удалось отправить сообщение"
+                    }
+                    busy = false
                 }
-            }
-            if (openGeneralChat) {
-                ChatScreen(session!!, messages, message, { message = it }, error, {
-                    val active = session ?: return@ChatScreen
-                    val text = message.trim()
-                    if (text.isNotEmpty() && !busy) scope.launch {
+            }, { selectedConversation = null; message = ""; error = "" }, busy, conversation.title)
+        } else {
+            val active = session!!
+            HomeScreen(
+                session = active,
+                conversations = conversations,
+                profiles = profiles,
+                tab = homeTab,
+                onTab = { homeTab = it; if (it != "Контакты") search = "" },
+                search = search,
+                onSearch = { search = it },
+                error = error,
+                onOpenConversation = { selectedConversation = it; chatMessages = emptyList() },
+                onStartDirect = { profile ->
+                    scope.launch {
                         busy = true
-                        try { Backend.sendMessage(active, text); message = ""; messages = Backend.loadMessages(active); error = "" }
-                        catch (e: Exception) { error = e.message ?: "Не удалось отправить сообщение" }
+                        try {
+                            val id = Backend.createDirect(active, profile.userId)
+                            conversations = Backend.loadConversations(active)
+                            selectedConversation = conversations.firstOrNull { it.id == id }
+                                ?: MessengerConversation(id, "direct", profile.displayName, "")
+                            chatMessages = emptyList()
+                            error = ""
+                        } catch (e: Exception) {
+                            error = e.message ?: "Не удалось создать личный чат"
+                        }
                         busy = false
                     }
-                }, { openGeneralChat = false }, busy)
-            } else {
-                HomeScreen(session!!, homeTab, { homeTab = it }, search, { search = it },
-                    onOpenGeneral = { openGeneralChat = true },
-                    onLogout = {
-                        Backend.clear(context); session = null; messages = emptyList(); codeSent = false; code = ""
-                    })
-            }
+                },
+                onCreateConversation = { title, channel ->
+                    scope.launch {
+                        busy = true
+                        try {
+                            val id = Backend.createGroup(active, title, "", channel)
+                            conversations = Backend.loadConversations(active)
+                            selectedConversation = conversations.firstOrNull { it.id == id }
+                                ?: MessengerConversation(id, if (channel) "channel" else "group", title, "")
+                            error = ""
+                        } catch (e: Exception) {
+                            error = e.message ?: "Не удалось создать чат"
+                        }
+                        busy = false
+                    }
+                },
+                onLogout = {
+                    Backend.clear(context)
+                    session = null
+                    conversations = emptyList()
+                    profiles = emptyList()
+                    selectedConversation = null
+                    chatMessages = emptyList()
+                    codeSent = false
+                    code = ""
+                }
+            )
         }
     }
 }
 
-
 @Composable
 private fun HomeScreen(
     session: UserSession,
+    conversations: List<MessengerConversation>,
+    profiles: List<PublicProfile>,
     tab: String,
     onTab: (String) -> Unit,
     search: String,
     onSearch: (String) -> Unit,
-    onOpenGeneral: () -> Unit,
+    error: String,
+    onOpenConversation: (MessengerConversation) -> Unit,
+    onStartDirect: (PublicProfile) -> Unit,
+    onCreateConversation: (String, Boolean) -> Unit,
     onLogout: () -> Unit
 ) {
-    val filtered = "Общий чат".contains(search.trim(), ignoreCase = true)
+    var showCreate by remember { mutableStateOf(false) }
+    var newTitle by remember { mutableStateOf("") }
     Scaffold(
         containerColor = Bg,
         topBar = {
@@ -282,7 +373,7 @@ private fun HomeScreen(
                     Text("⌕", color = Muted, fontSize = 23.sp)
                     Spacer(Modifier.width(9.dp))
                     BasicTextField(search, onSearch, Modifier.fillMaxWidth().padding(vertical = 11.dp), singleLine = true, decorationBox = { inner ->
-                        if (search.isEmpty()) Text("Поиск", color = Muted, fontSize = 14.sp)
+                        if (search.isEmpty()) Text(if (tab == "Контакты") "Поиск пользователей" else "Поиск чатов", color = Muted, fontSize = 14.sp)
                         inner()
                     })
                 }
@@ -298,10 +389,8 @@ private fun HomeScreen(
             }
         },
         floatingActionButton = {
-            if (tab == "Чаты") {
-                FloatingActionButton(onClick = onOpenGeneral, containerColor = Blue, contentColor = Color.White) {
-                    Text("+", fontSize = 28.sp)
-                }
+            if (tab == "Чаты") FloatingActionButton(onClick = { showCreate = true }, containerColor = Blue, contentColor = Color.White) {
+                Text("+", fontSize = 28.sp)
             }
         },
         bottomBar = {
@@ -315,61 +404,104 @@ private fun HomeScreen(
             }
         }
     ) { padding ->
-        when (tab) {
-            "Чаты" -> {
-                Column(Modifier.fillMaxSize().padding(padding)) {
-                    if (filtered) {
-                        Row(Modifier.fillMaxWidth().clickable { onOpenGeneral() }.background(Color.White).padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(52.dp).clip(CircleShape).background(Color(0xFFDCEAF4)), contentAlignment = Alignment.Center) {
-                                Text("G", color = Blue, fontWeight = FontWeight.Bold, fontSize = 24.sp)
-                            }
-                            Spacer(Modifier.width(13.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text("Общий чат", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                                Text("Общая переписка участников Глистограма", color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Text("›", color = Muted, fontSize = 25.sp)
-                        }
-                        HorizontalDivider(color = Color(0xFFE9EDF0))
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            if (error.isNotBlank()) Text(error, Modifier.fillMaxWidth().background(Color(0xFFFFE8E6)).padding(9.dp), color = Color(0xFF9B1C13), fontSize = 12.sp)
+            when (tab) {
+                "Чаты" -> {
+                    val filtered = conversations.filter {
+                        it.title.contains(search, ignoreCase = true) || it.description.contains(search, ignoreCase = true)
                     }
-                    if (search.isNotBlank() && !filtered) {
-                        EmptyState("Ничего не найдено", "Попробуйте изменить поисковый запрос")
-                    } else if (search.isBlank()) {
-                        EmptyState("Пока здесь один общий чат", "Личные переписки, группы и каналы появятся в следующих этапах разработки.")
-                        Row(Modifier.fillMaxWidth().clickable { onOpenGeneral() }.background(Color.White).padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(52.dp).clip(CircleShape).background(Color(0xFFDCEAF4)), contentAlignment = Alignment.Center) {
-                                Text("G", color = Blue, fontWeight = FontWeight.Bold, fontSize = 24.sp)
+                    if (filtered.isEmpty()) {
+                        EmptyState(if (search.isBlank()) "Пока нет переписок" else "Ничего не найдено",
+                            if (search.isBlank()) "Нажмите +, чтобы создать группу или канал, либо откройте «Контакты», чтобы начать личный чат." else "Измените поисковый запрос.")
+                    } else {
+                        LazyColumn {
+                            items(filtered, key = { it.id }) { conversation ->
+                                Row(Modifier.fillMaxWidth().clickable { onOpenConversation(conversation) }.background(Color.White).padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.size(52.dp).clip(CircleShape).background(Color(0xFFDCEAF4)), contentAlignment = Alignment.Center) {
+                                        Text(if (conversation.kind == "channel") "◉" else if (conversation.kind == "group") "♧" else conversation.title.take(1).uppercase(),
+                                            color = Blue, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+                                    }
+                                    Spacer(Modifier.width(13.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(conversation.title, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(when (conversation.kind) { "channel" -> "Канал"; "group" -> "Группа"; else -> "Личная переписка" },
+                                            color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Text("›", color = Muted, fontSize = 25.sp)
+                                }
+                                HorizontalDivider(color = Color(0xFFE9EDF0))
                             }
-                            Spacer(Modifier.width(13.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text("Общий чат", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                                Text("Общая переписка участников Глистограма", color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Text("›", color = Muted, fontSize = 25.sp)
                         }
                     }
                 }
-            }
-            "Контакты" -> EmptyState("Контакты", "Список пользователей и поиск по имени подключим следующим этапом. Сейчас приложение не показывает вымышленные контакты.")
-            else -> {
-                Column(Modifier.fillMaxSize().padding(padding).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(54.dp).clip(CircleShape).background(Color(0xFFDCEAF4)), contentAlignment = Alignment.Center) {
-                            Text(session.displayName.take(1).uppercase(), color = Blue, fontSize = 23.sp, fontWeight = FontWeight.Bold)
-                        }
-                        Spacer(Modifier.width(14.dp))
-                        Column {
-                            Text(session.displayName, color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                            Text(session.email, color = Muted, fontSize = 12.sp)
+                "Контакты" -> {
+                    if (profiles.isEmpty()) {
+                        EmptyState(if (search.isBlank()) "Найдите собеседника" else "Пользователи не найдены",
+                            "Поиск работает по профилям зарегистрированных пользователей Глистограма.")
+                    } else {
+                        LazyColumn {
+                            items(profiles, key = { it.userId }) { profile ->
+                                Row(Modifier.fillMaxWidth().clickable { onStartDirect(profile) }.background(Color.White).padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.size(48.dp).clip(CircleShape).background(Color(0xFFDCEAF4)), contentAlignment = Alignment.Center) {
+                                        Text(profile.displayName.take(1).uppercase(), color = Blue, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                                    }
+                                    Spacer(Modifier.width(13.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(profile.displayName, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(profile.username?.let { "@$it" } ?: profile.bio.ifBlank { "Пользователь Глистограма" },
+                                            color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Text("Написать", color = Blue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                HorizontalDivider(color = Color(0xFFE9EDF0))
+                            }
                         }
                     }
-                    Text("Настройки", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    Text("Профиль создан через подтверждение электронной почты.", color = Muted, fontSize = 13.sp)
-                    OutlinedButton(onClick = onLogout, modifier = Modifier.fillMaxWidth()) { Text("Выйти из аккаунта") }
-                    Text("Глистограм · ранняя версия", color = Muted, fontSize = 11.sp)
+                }
+                else -> {
+                    Column(Modifier.fillMaxSize().padding(padding).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(54.dp).clip(CircleShape).background(Color(0xFFDCEAF4)), contentAlignment = Alignment.Center) {
+                                Text(session.displayName.take(1).uppercase(), color = Blue, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(Modifier.width(14.dp))
+                            Column {
+                                Text(session.displayName, color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                Text(session.email, color = Muted, fontSize = 12.sp)
+                            }
+                        }
+                        Text("Настройки", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        Text("Профиль создан после подтверждения электронной почты.", color = Muted, fontSize = 13.sp)
+                        OutlinedButton(onClick = onLogout, modifier = Modifier.fillMaxWidth()) { Text("Выйти из аккаунта") }
+                        Text("Глистограм · ранняя версия", color = Muted, fontSize = 11.sp)
+                    }
                 }
             }
         }
+    }
+    if (showCreate) {
+        AlertDialog(
+            onDismissRequest = { showCreate = false },
+            title = { Text("Новая переписка") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Создайте группу или канал. Для личного чата выберите пользователя во вкладке «Контакты».", color = Muted, fontSize = 13.sp)
+                    OutlinedTextField(value = newTitle, onValueChange = { newTitle = it.take(128) }, label = { Text("Название") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    TextButton(enabled = newTitle.isNotBlank(), onClick = {
+                        onCreateConversation(newTitle.trim(), false); newTitle = ""; showCreate = false
+                    }) { Text("Создать группу") }
+                    TextButton(enabled = newTitle.isNotBlank(), onClick = {
+                        onCreateConversation(newTitle.trim(), true); newTitle = ""; showCreate = false
+                    }) { Text("Создать канал") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { showCreate = false }) { Text("Отмена") } }
+        )
     }
 }
 
@@ -442,7 +574,7 @@ private fun AuthField(value: String, onValue: (String) -> Unit, hint: String, se
 
 @Composable
 private fun ChatScreen(session: UserSession, messages: List<ChatMessage>, value: String, onValue: (String) -> Unit,
-                       error: String, onSend: () -> Unit, onLogout: () -> Unit, busy: Boolean) {
+                       error: String, onSend: () -> Unit, onLogout: () -> Unit, busy: Boolean, conversationTitle: String = "Глистограм") {
     Scaffold(
         containerColor = Color(0xFFE6EBEF),
         topBar = {
@@ -452,8 +584,8 @@ private fun ChatScreen(session: UserSession, messages: List<ChatMessage>, value:
                 }
                 Spacer(Modifier.width(11.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("Глистограм", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                    Text("общий чат · ${session.displayName}", color = Color.White.copy(alpha = .85f), fontSize = 11.sp)
+                    Text(conversationTitle, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    Text("Глистограм · ${session.displayName}", color = Color.White.copy(alpha = .85f), fontSize = 11.sp)
                 }
                 IconButton(onClick = onLogout) { Icon(Icons.Default.Logout, null, tint = Color.White) }
             }
