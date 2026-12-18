@@ -958,7 +958,6 @@ private fun ChatScreen(
                             .padding(horizontal = 12.dp, vertical = 9.dp)) {
                             if (!mine) Text(item.authorName, color = Blue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             if (item.forwardedFromName != null) Text("Переслано от ${item.forwardedFromName}", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                            if (item.forwardedFromName != null) Text("Переслано от ${item.forwardedFromName}", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             if (item.replyTo != null) Text("Ответ на сообщение", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             if (item.attachmentPath != null) Text("↓  ${item.content}", color = Blue, fontSize = 14.sp, modifier = Modifier.clickable { onDownload(item) }.padding(vertical = 3.dp))
                             else Text(item.content, color = Ink, fontSize = 15.sp)
