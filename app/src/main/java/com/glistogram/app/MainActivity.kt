@@ -193,7 +193,7 @@ private object Backend {
 
     suspend fun updateMyProfile(session: UserSession, displayName: String, username: String, bio: String) = withContext(Dispatchers.IO) {
         val body = JSONObject().put("display_name", displayName.trim()).put("bio", bio.trim().take(160))
-            .put("updated_at", java.time.Instant.now().toString())
+            
         body.put("username", username.trim().ifBlank { JSONObject.NULL })
         request("/rest/v1/glistogram_profiles?user_id=eq.${session.userId}", "PATCH", session.accessToken, body, "return=minimal")
     }
@@ -389,7 +389,8 @@ fun GlistogramApp(context: Context) {
     var homeTab by remember { mutableStateOf("Чаты") }
     var search by remember { mutableStateOf("") }
     var conversations by remember { mutableStateOf<List<MessengerConversation>>(emptyList()) }
-    var profiles by remember { mutableStateOf<List<PublicProfile>>(emptyList()) }\n    var ownProfile by remember { mutableStateOf<PublicProfile?>(null) }
+    var profiles by remember { mutableStateOf<List<PublicProfile>>(emptyList()) }
+    var ownProfile by remember { mutableStateOf<PublicProfile?>(null) }
     var selectedConversation by remember { mutableStateOf<MessengerConversation?>(null) }
     var chatMessages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
     var replyTarget by remember { mutableStateOf<ChatMessage?>(null) }
@@ -600,7 +601,10 @@ private fun HomeScreen(
     onLogout: () -> Unit
 ) {
     var showCreate by remember { mutableStateOf(false) }
-    var newTitle by remember { mutableStateOf("") }\n    var profileName by remember(session.userId) { mutableStateOf(ownProfile?.displayName ?: session.displayName) }\n    var profileUsername by remember(session.userId) { mutableStateOf(ownProfile?.username.orEmpty()) }\n    var profileBio by remember(session.userId) { mutableStateOf(ownProfile?.bio.orEmpty()) }
+    var newTitle by remember { mutableStateOf("") }
+    var profileName by remember(session.userId, ownProfile?.displayName) { mutableStateOf(ownProfile?.displayName ?: session.displayName) }
+    var profileUsername by remember(session.userId, ownProfile?.username) { mutableStateOf(ownProfile?.username.orEmpty()) }
+    var profileBio by remember(session.userId, ownProfile?.bio) { mutableStateOf(ownProfile?.bio.orEmpty()) }
     Scaffold(
         containerColor = Bg,
         topBar = {
