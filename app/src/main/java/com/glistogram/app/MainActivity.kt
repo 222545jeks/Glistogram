@@ -215,13 +215,18 @@ private object Backend {
             .put("id", session.userId)
             .put("email", session.email)
             .put("name", session.displayName)
-        context.getSharedPreferences("glistogram_session", Context.MODE_PRIVATE).edit()
+        context.getSharedPreferences("glistogram_session", Context.MODE_PRIVATE).edit().clear()
             .putString("encrypted_session", encryptSession(data.toString())).apply()
     }
 
     fun restore(context: Context): UserSession? {
         val p = context.getSharedPreferences("glistogram_session", Context.MODE_PRIVATE)
-        val encrypted = p.getString("encrypted_session", null) ?: return null
+        val encrypted = p.getString("encrypted_session", null)
+        if (encrypted == null) {
+            // Remove legacy plaintext token fields from earlier builds.
+            if (p.contains("access")) p.edit().clear().apply()
+            return null
+        }
         return try {
             val data = JSONObject(decryptSession(encrypted))
             UserSession(
