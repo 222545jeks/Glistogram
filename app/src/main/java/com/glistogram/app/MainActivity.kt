@@ -884,7 +884,7 @@ private fun ChatScreen(
     conversationTitle: String = "Глистограм", conversationId: String = "", conversationKind: String = "direct", replyTarget: ChatMessage? = null, isEditing: Boolean = false,
     onReply: (ChatMessage) -> Unit = {}, onEdit: (ChatMessage) -> Unit = {},
     onCancelCompose: () -> Unit = {}, onDelete: (ChatMessage) -> Unit = {}, onAttach: () -> Unit = {}, onDownload: (ChatMessage) -> Unit = {}, onForward: (ChatMessage, MessengerConversation) -> Unit = { _, _ -> },
-    availableConversations: List<MessengerConversation> = emptyList(), onForward: (ChatMessage, MessengerConversation) -> Unit = { _, _ -> }
+    availableConversations: List<MessengerConversation> = emptyList()
 ) {
     var showInvite by remember { mutableStateOf(false) }
     var forwardMessage by remember { mutableStateOf<ChatMessage?>(null) }
