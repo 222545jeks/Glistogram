@@ -170,7 +170,9 @@ create policy "senders edit own chat messages" on public.glistogram_chat_message
 grant select, insert, update on public.glistogram_profiles to authenticated;
 grant select, insert on public.glistogram_conversations to authenticated;
 grant select, insert on public.glistogram_participants to authenticated;
-grant select, insert, update on public.glistogram_chat_messages to authenticated;
+grant select, insert on public.glistogram_chat_messages to authenticated;
+revoke update on public.glistogram_chat_messages from authenticated;
+grant update (body, deleted_at) on public.glistogram_chat_messages to authenticated;
 
 -- Private chat creation, invitation flows, channel publishing and moderation
 -- must be performed through validated server-side functions before production.
