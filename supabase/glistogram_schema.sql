@@ -16,9 +16,10 @@ create index if not exists glistogram_messages_created_at_idx
 alter table public.glistogram_messages enable row level security;
 
 drop policy if exists "glistogram messages readable" on public.glistogram_messages;
-create policy "glistogram messages readable"
+drop policy if exists "users read own glistogram messages" on public.glistogram_messages;
+create policy "users read own glistogram messages"
   on public.glistogram_messages for select
-  to anon, authenticated using (true);
+  to authenticated using (author_id = (select auth.uid()));
 
 drop policy if exists "users insert own glistogram messages" on public.glistogram_messages;
 create policy "users insert own glistogram messages"
@@ -27,5 +28,6 @@ create policy "users insert own glistogram messages"
 
 -- Не разрешаем клиентам изменять или удалять чужие сообщения.
 revoke all on public.glistogram_messages from anon;
+revoke select on public.glistogram_messages from anon;
 grant select on public.glistogram_messages to anon, authenticated;
 grant insert on public.glistogram_messages to authenticated;
