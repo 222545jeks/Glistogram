@@ -739,6 +739,7 @@ private fun HomeScreen(
 ) {
     var showCreate by remember { mutableStateOf(false) }
     var newTitle by remember { mutableStateOf("") }
+    var chatFilter by remember { mutableStateOf("Все") }
     var profileName by remember(session.userId, ownProfile?.displayName) { mutableStateOf(ownProfile?.displayName ?: session.displayName) }
     var profileUsername by remember(session.userId, ownProfile?.username) { mutableStateOf(ownProfile?.username.orEmpty()) }
     var profileBio by remember(session.userId, ownProfile?.bio) { mutableStateOf(ownProfile?.bio.orEmpty()) }
@@ -796,8 +797,33 @@ private fun HomeScreen(
             if (error.isNotBlank()) Text(error, Modifier.fillMaxWidth().background(Color(0xFFFFE8E6)).padding(9.dp), color = Color(0xFF9B1C13), fontSize = 12.sp)
             when (tab) {
                 "Чаты" -> {
-                    val filtered = conversations.filter {
-                        it.title.contains(search, ignoreCase = true) || it.description.contains(search, ignoreCase = true)
+                    Row(
+                        Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        listOf("Все", "Личные", "Группы", "Каналы").forEach { filter ->
+                            Box(
+                                Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
+                                    .background(if (chatFilter == filter) Blue else Bg)
+                                    .clickable { chatFilter = filter }
+                                    .padding(vertical = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(filter, color = if (chatFilter == filter) Color.White else Muted,
+                                    fontSize = 11.sp, fontWeight = if (chatFilter == filter) FontWeight.Bold else FontWeight.Medium)
+                            }
+                        }
+                    }
+                    val filtered = conversations.filter { conversation ->
+                        val matchesSearch = conversation.title.contains(search, ignoreCase = true) ||
+                            conversation.description.contains(search, ignoreCase = true)
+                        val matchesFilter = when (chatFilter) {
+                            "Личные" -> conversation.kind == "direct"
+                            "Группы" -> conversation.kind == "group"
+                            "Каналы" -> conversation.kind == "channel"
+                            else -> true
+                        }
+                        matchesSearch && matchesFilter
                     }
                     if (filtered.isEmpty()) {
                         EmptyState(if (search.isBlank()) "Пока нет переписок" else "Ничего не найдено",
