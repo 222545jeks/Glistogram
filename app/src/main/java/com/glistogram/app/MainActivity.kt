@@ -46,6 +46,8 @@ private val Muted = Color(0xFF81909D)
 
 data class UserSession(val accessToken: String, val refreshToken: String, val userId: String, val email: String, val displayName: String)
 data class ChatMessage(val id: String, val authorId: String, val authorName: String, val content: String, val createdAt: String)
+data class MessengerConversation(val id: String, val kind: String, val title: String, val description: String)
+data class PublicProfile(val userId: String, val username: String?, val displayName: String, val bio: String)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -109,6 +111,60 @@ private object Backend {
     suspend fun sendMessage(session: UserSession, content: String) = withContext(Dispatchers.IO) {
         val body = JSONObject().put("author_id", session.userId).put("author_name", session.displayName.take(40)).put("content", content.take(4000))
         request("/rest/v1/glistogram_messages", "POST", session.accessToken, body, "return=minimal")
+    }
+
+    suspend fun searchProfiles(session: UserSession, query: String): List<PublicProfile> = withContext(Dispatchers.IO) {
+        val encoded = URLEncoder.encode("*${query.trim()}*", "UTF-8")
+        val raw = request("/rest/v1/glistogram_profiles?select=user_id,username,display_name,bio&display_name=ilike.$encoded&order=display_name.asc&limit=50", token = session.accessToken)
+        val array = JSONArray(raw)
+        (0 until array.length()).map { i ->
+            val item = array.getJSONObject(i)
+            PublicProfile(item.getString("user_id"), item.optString("username").takeIf { it.isNotBlank() && it != "null" },
+                item.optString("display_name", "Пользователь"), item.optString("bio", ""))
+        }.filter { it.userId != session.userId }
+    }
+
+    suspend fun loadConversations(session: UserSession): List<MessengerConversation> = withContext(Dispatchers.IO) {
+        val raw = request("/rest/v1/glistogram_participants?select=conversation_id,glistogram_conversations!inner(id,kind,title,description,updated_at)&user_id=eq.${session.userId}&order=joined_at.desc", token = session.accessToken)
+        val array = JSONArray(raw)
+        (0 until array.length()).mapNotNull { i ->
+            val relation = array.getJSONObject(i).optJSONObject("glistogram_conversations") ?: return@mapNotNull null
+            MessengerConversation(relation.getString("id"), relation.getString("kind"),
+                relation.optString("title").takeIf { it.isNotBlank() && it != "null" } ?: when (relation.optString("kind")) {
+                    "direct" -> "Личный чат"
+                    "channel" -> "Канал"
+                    else -> "Группа"
+                }, relation.optString("description", ""))
+        }
+    }
+
+    suspend fun createDirect(session: UserSession, otherUserId: String): String = withContext(Dispatchers.IO) {
+        request("/rest/v1/rpc/glistogram_create_direct", "POST", session.accessToken,
+            JSONObject().put("other_user", otherUserId)).trim().trim('"')
+    }
+
+    suspend fun createGroup(session: UserSession, title: String, description: String, channel: Boolean = false): String = withContext(Dispatchers.IO) {
+        val function = if (channel) "glistogram_create_channel" else "glistogram_create_group"
+        val titleKey = if (channel) "channel_title" else "group_title"
+        request("/rest/v1/rpc/$function", "POST", session.accessToken,
+            JSONObject().put(titleKey, title.trim()).put(if (channel) "channel_description" else "group_description", description.trim())).trim().trim('"')
+    }
+
+    suspend fun loadConversationMessages(session: UserSession, conversationId: String): List<ChatMessage> = withContext(Dispatchers.IO) {
+        val raw = request("/rest/v1/glistogram_chat_messages?select=id,sender_id,body,created_at&conversation_id=eq.$conversationId&deleted_at=is.null&order=created_at.asc&limit=100", token = session.accessToken)
+        val array = JSONArray(raw)
+        (0 until array.length()).map { i ->
+            val item = array.getJSONObject(i)
+            val authorId = item.getString("sender_id")
+            ChatMessage(item.getString("id"), authorId,
+                if (authorId == session.userId) session.displayName else "Пользователь",
+                item.getString("body"), item.optString("created_at"))
+        }
+    }
+
+    suspend fun sendConversationMessage(session: UserSession, conversationId: String, content: String) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("conversation_id", conversationId).put("sender_id", session.userId).put("body", content.take(4000))
+        request("/rest/v1/glistogram_chat_messages", "POST", session.accessToken, body, "return=minimal")
     }
 
     fun save(context: Context, session: UserSession) {
