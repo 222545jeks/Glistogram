@@ -25,6 +25,23 @@ begin
 
   if result_id is not null then return result_id; end if;
 
+  -- Serialize creation for this user pair to avoid duplicate direct chats.
+  perform pg_advisory_xact_lock(
+    hashtextextended(
+      least(current_user_id::text, other_user::text) || ':' || greatest(current_user_id::text, other_user::text),
+      0
+    )
+  );
+
+  -- Another transaction may have created the chat while this one waited.
+  select c.id into result_id
+  from public.glistogram_conversations c
+  where c.kind = 'direct'
+    and exists (select 1 from public.glistogram_participants a where a.conversation_id=c.id and a.user_id=current_user_id)
+    and exists (select 1 from public.glistogram_participants b where b.conversation_id=c.id and b.user_id=other_user)
+  order by c.created_at desc limit 1;
+  if result_id is not null then return result_id; end if;
+
   insert into public.glistogram_conversations(kind,created_by)
   values ('direct',current_user_id) returning id into result_id;
 
