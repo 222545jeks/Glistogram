@@ -137,6 +137,9 @@ fun GlistogramApp(context: Context) {
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var messages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
+    var homeTab by remember { mutableStateOf("Чаты") }
+    var openGeneralChat by remember { mutableStateOf(false) }
+    var search by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     MaterialTheme(colorScheme = lightColorScheme(primary = Blue, background = Bg, surface = Color.White)) {
         if (session == null) {
@@ -170,19 +173,160 @@ fun GlistogramApp(context: Context) {
                     delay(5000)
                 }
             }
-            ChatScreen(session!!, messages, message, { message = it }, error, {
-                val active = session ?: return@ChatScreen
-                val text = message.trim()
-                if (text.isNotEmpty() && !busy) scope.launch {
-                    busy = true
-                    try { Backend.sendMessage(active, text); message = ""; messages = Backend.loadMessages(active); error = "" }
-                    catch (e: Exception) { error = e.message ?: "Не удалось отправить сообщение" }
-                    busy = false
-                }
-            }, {
-                Backend.clear(context); session = null; messages = emptyList(); codeSent = false; code = ""
-            }, busy)
+            if (openGeneralChat) {
+                ChatScreen(session!!, messages, message, { message = it }, error, {
+                    val active = session ?: return@ChatScreen
+                    val text = message.trim()
+                    if (text.isNotEmpty() && !busy) scope.launch {
+                        busy = true
+                        try { Backend.sendMessage(active, text); message = ""; messages = Backend.loadMessages(active); error = "" }
+                        catch (e: Exception) { error = e.message ?: "Не удалось отправить сообщение" }
+                        busy = false
+                    }
+                }, { openGeneralChat = false }, busy)
+            } else {
+                HomeScreen(session!!, homeTab, { homeTab = it }, search, { search = it },
+                    onOpenGeneral = { openGeneralChat = true },
+                    onLogout = {
+                        Backend.clear(context); session = null; messages = emptyList(); codeSent = false; code = ""
+                    })
+            }
         }
+    }
+}
+
+
+@Composable
+private fun HomeScreen(
+    session: UserSession,
+    tab: String,
+    onTab: (String) -> Unit,
+    search: String,
+    onSearch: (String) -> Unit,
+    onOpenGeneral: () -> Unit,
+    onLogout: () -> Unit
+) {
+    val filtered = "Общий чат".contains(search.trim(), ignoreCase = true)
+    Scaffold(
+        containerColor = Bg,
+        topBar = {
+            Column(Modifier.fillMaxWidth().background(Blue).statusBarsPadding()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(42.dp).clip(CircleShape).background(Color.White.copy(alpha = .2f)), contentAlignment = Alignment.Center) {
+                        Text("G", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 23.sp)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Глистограм", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                        Text("мессенджер", color = Color.White.copy(alpha = .82f), fontSize = 11.sp)
+                    }
+                    Text("⋮", color = Color.White, fontSize = 27.sp, modifier = Modifier.clickable { onTab("Настройки") }.padding(horizontal = 8.dp))
+                }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp).clip(RoundedCornerShape(14.dp)).background(Color.White).padding(horizontal = 13.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("⌕", color = Muted, fontSize = 23.sp)
+                    Spacer(Modifier.width(9.dp))
+                    BasicTextField(search, onSearch, Modifier.fillMaxWidth().padding(vertical = 11.dp), singleLine = true, decorationBox = { inner ->
+                        if (search.isEmpty()) Text("Поиск", color = Muted, fontSize = 14.sp)
+                        inner()
+                    })
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    listOf("Чаты", "Контакты", "Настройки").forEach { label ->
+                        Column(Modifier.weight(1f).clickable { onTab(label) }.padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(label.uppercase(), color = Color.White, fontSize = 12.sp, fontWeight = if (tab == label) FontWeight.Bold else FontWeight.Medium)
+                            Spacer(Modifier.height(9.dp))
+                            Box(Modifier.fillMaxWidth().height(3.dp).background(if (tab == label) Color.White else Color.Transparent))
+                        }
+                    }
+                }
+            }
+        },
+        floatingActionButton = {
+            if (tab == "Чаты") {
+                FloatingActionButton(onClick = onOpenGeneral, containerColor = Blue, contentColor = Color.White) {
+                    Text("+", fontSize = 28.sp)
+                }
+            }
+        },
+        bottomBar = {
+            Row(Modifier.fillMaxWidth().background(Color.White).navigationBarsPadding().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                listOf("Чаты" to "▤", "Контакты" to "♙", "Настройки" to "⚙").forEach { (label, glyph) ->
+                    Column(Modifier.weight(1f).clickable { onTab(label) }, horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(glyph, color = if (tab == label) Blue else Muted, fontSize = 21.sp)
+                        Text(label, color = if (tab == label) Blue else Muted, fontSize = 10.sp, fontWeight = if (tab == label) FontWeight.Bold else FontWeight.Normal)
+                    }
+                }
+            }
+        }
+    ) { padding ->
+        when (tab) {
+            "Чаты" -> {
+                Column(Modifier.fillMaxSize().padding(padding)) {
+                    if (filtered) {
+                        Row(Modifier.fillMaxWidth().clickable { onOpenGeneral() }.background(Color.White).padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(52.dp).clip(CircleShape).background(Color(0xFFDCEAF4)), contentAlignment = Alignment.Center) {
+                                Text("G", color = Blue, fontWeight = FontWeight.Bold, fontSize = 24.sp)
+                            }
+                            Spacer(Modifier.width(13.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("Общий чат", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Общая переписка участников Глистограма", color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Text("›", color = Muted, fontSize = 25.sp)
+                        }
+                        HorizontalDivider(color = Color(0xFFE9EDF0))
+                    }
+                    if (search.isNotBlank() && !filtered) {
+                        EmptyState("Ничего не найдено", "Попробуйте изменить поисковый запрос")
+                    } else if (search.isBlank()) {
+                        EmptyState("Пока здесь один общий чат", "Личные переписки, группы и каналы появятся в следующих этапах разработки.")
+                        Row(Modifier.fillMaxWidth().clickable { onOpenGeneral() }.background(Color.White).padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(52.dp).clip(CircleShape).background(Color(0xFFDCEAF4)), contentAlignment = Alignment.Center) {
+                                Text("G", color = Blue, fontWeight = FontWeight.Bold, fontSize = 24.sp)
+                            }
+                            Spacer(Modifier.width(13.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("Общий чат", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Общая переписка участников Глистограма", color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Text("›", color = Muted, fontSize = 25.sp)
+                        }
+                    }
+                }
+            }
+            "Контакты" -> EmptyState("Контакты", "Список пользователей и поиск по имени подключим следующим этапом. Сейчас приложение не показывает вымышленные контакты.")
+            else -> {
+                Column(Modifier.fillMaxSize().padding(padding).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(54.dp).clip(CircleShape).background(Color(0xFFDCEAF4)), contentAlignment = Alignment.Center) {
+                            Text(session.displayName.take(1).uppercase(), color = Blue, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column {
+                            Text(session.displayName, color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                            Text(session.email, color = Muted, fontSize = 12.sp)
+                        }
+                    }
+                    Text("Настройки", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text("Профиль создан через подтверждение электронной почты.", color = Muted, fontSize = 13.sp)
+                    OutlinedButton(onClick = onLogout, modifier = Modifier.fillMaxWidth()) { Text("Выйти из аккаунта") }
+                    Text("Глистограм · ранняя версия", color = Muted, fontSize = 11.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyState(title: String, subtitle: String) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 42.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(76.dp).clip(CircleShape).background(Color(0xFFDCEAF4)), contentAlignment = Alignment.Center) {
+            Text("G", color = Blue, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(15.dp))
+        Text(title, color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(5.dp))
+        Text(subtitle, color = Muted, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
     }
 }
 
