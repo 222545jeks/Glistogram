@@ -400,7 +400,7 @@ fun GlistogramApp(context: Context) {
                     }
                 },
                 onBack = { selectedConversation = null; message = ""; replyTarget = null; editTarget = null; error = "" },
-                busy = busy, conversationTitle = conversation.title, conversationKind = conversation.kind, replyTarget = replyTarget, isEditing = editTarget != null,
+                busy = busy, conversationTitle = conversation.title, conversationId = conversation.id, conversationKind = conversation.kind, replyTarget = replyTarget, isEditing = editTarget != null,
                 onReply = { replyTarget = it; editTarget = null },
                 onEdit = { editTarget = it; replyTarget = null; message = it.content },
                 onCancelCompose = { replyTarget = null; editTarget = null; message = "" },
@@ -711,7 +711,7 @@ private fun AuthField(value: String, onValue: (String) -> Unit, hint: String, se
 private fun ChatScreen(
     session: UserSession, messages: List<ChatMessage>, value: String, onValue: (String) -> Unit,
     error: String, onSend: () -> Unit, onBack: () -> Unit, busy: Boolean,
-    conversationTitle: String = "Глистограм", conversationKind: String = "direct", replyTarget: ChatMessage? = null, isEditing: Boolean = false,
+    conversationTitle: String = "Глистограм", conversationId: String = "", conversationKind: String = "direct", replyTarget: ChatMessage? = null, isEditing: Boolean = false,
     onReply: (ChatMessage) -> Unit = {}, onEdit: (ChatMessage) -> Unit = {},
     onCancelCompose: () -> Unit = {}, onDelete: (ChatMessage) -> Unit = {}
 ) {
@@ -830,7 +830,7 @@ private fun ChatScreen(
                                 inviteScope.launch {
                                     inviteBusy = true
                                     try {
-                                        Backend.addParticipant(session, messages.firstOrNull()?.let { "" } ?: "", profile.userId)
+                                        Backend.addParticipant(session, conversationId, profile.userId)
                                         inviteError = "Добавлен: ${profile.displayName}"
                                         inviteProfiles = inviteProfiles.filterNot { it.userId == profile.userId }
                                     } catch (e: Exception) { inviteError = e.message ?: "Не удалось добавить участника" }
