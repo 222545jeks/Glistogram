@@ -188,7 +188,7 @@ fun GlistogramApp(context: Context) {
 @Composable
 private fun AuthScreen(register: Boolean, onTab: (Boolean) -> Unit, codeSent: Boolean,
     email: String, onEmail: (String) -> Unit, code: String, onCode: (String) -> Unit,
-    name: String, onName: (String) -> Unit, error: String, busy: Boolean,
+    name: String, onName: (String) -> Unit, error: String, busy: Boolean, onBack: () -> Unit,
     onRequestCode: () -> Unit, onVerify: () -> Unit) {
     Column(Modifier.fillMaxSize().background(Color(0xFFF4F6F8)).padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
@@ -226,7 +226,7 @@ private fun AuthScreen(register: Boolean, onTab: (Boolean) -> Unit, codeSent: Bo
                 modifier = Modifier.fillMaxWidth().padding(top = 12.dp).height(52.dp), shape = RoundedCornerShape(14.dp)) {
                 Text(if (busy) "Проверяем…" else "Подтвердить и войти")
             }
-            Text("Если адрес указан неверно, вернитесь назад и начните заново.", color = Muted, fontSize = 11.sp)
+            TextButton(onClick = onBack) { Text("Изменить адрес") }
             Text("Код действует ограниченное время. Не сообщайте его никому.", color = Muted, fontSize = 11.sp)
         }
     }
