@@ -715,6 +715,7 @@ private fun AuthField(value: String, onValue: (String) -> Unit, hint: String, se
         shape = RoundedCornerShape(13.dp))
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatScreen(
     session: UserSession, messages: List<ChatMessage>, value: String, onValue: (String) -> Unit,
